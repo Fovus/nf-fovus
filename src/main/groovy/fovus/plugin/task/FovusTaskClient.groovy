@@ -4,6 +4,7 @@ import groovy.json.JsonSlurper
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
 import fovus.plugin.FovusConfig
+import fovus.plugin.FovusStatus
 import fovus.plugin.FovusUtil
 
 /**
@@ -18,39 +19,32 @@ class FovusTaskClient {
         this.config = config
     }
 
-    static String getStatusFromJsonOutput(fullOutputString) {
-        // 1. Extract the JSON part from the string
-        // This regex looks for a '[' followed by anything, ending with a ']'
-        def matcher = (fullOutputString =~ /(?s)\[.*]/)
-        if (matcher.find()) {
-            def jsonPart = matcher.group(0) // Get the full matched JSON string
-
-            // 2. Parse the JSON part
-            def slurper = new JsonSlurper()
-            def parsedData = (List<Map<String, Object>>) slurper.parseText(jsonPart)
-
-            // 3. Access the status from the first element of the array
-            // Use null-safe operator and Elvis operator for robustness
-            return parsedData[0]?.get("status") as String ?: "Status Not Found"
-        } else {
-            // Handle case where no JSON part is found
-            return "No JSON found in output"
-        }
-    }
-
+    /**
+     * The status of a task, NOT_FOUND when Fovus has no record of it (yet), or UNKNOWN when the lookup failed.
+     * Never throws: a failed lookup must not abort the pipeline.
+     */
     FovusTaskStatus getTaskStatus(String jobId, String taskName) {
         def command = [config.getCliPath(), 'task', 'list', '--job-id', jobId, '--task-names', taskName]
         try {
             def result = FovusUtil.executeCommand(command, config.cliEnv())
-            def taskStatus = getStatusFromJsonOutput(result.output)
-
-            // If status not found immediately after submission then consider as CREATED
-            if (taskStatus == "Status Not Found" && FovusUtil.isRecentlySubmitted(jobId)) {
-                log.trace "[FOVUS] Use CREATED for recently submitted task. Job Id: ${jobId}, task name: ${taskName}"
-                return FovusTaskStatus.CREATED
+            if (result.exitCode != 0) {
+                log.warn "[FOVUS] Unable to get the status of task ${taskName} of job ${jobId}: ${config.redactSecret(result.error)}"
+                return FovusTaskStatus.UNKNOWN
             }
 
-            log.trace "[FOVUS] Job Id: ${jobId}, status: ${taskStatus}"
+            // The CLI prints the tasks as a JSON array, possibly after other text
+            def matcher = (result.output =~ /(?s)\[.*]/)
+            if (!matcher.find()) {
+                log.warn "[FOVUS] Unable to get the status of task ${taskName} of job ${jobId}: no task list in the CLI output"
+                return FovusTaskStatus.UNKNOWN
+            }
+            def tasks = (List<Map<String, Object>>) new JsonSlurper().parseText(matcher.group(0))
+            if (tasks.isEmpty()) {
+                return FovusTaskStatus.NOT_FOUND
+            }
+            def taskStatus = tasks[0].get("status") as String
+
+            log.trace "[FOVUS] Job Id: ${jobId}, task status: ${taskStatus}"
 
             switch (taskStatus) {
                 case 'Pending':
@@ -72,18 +66,18 @@ class FovusTaskClient {
                 case 'Walltime Reached':
                     return FovusTaskStatus.WALLTIME_REACHED
                 default:
-                    log.error "[FOVUS] Unknown job status: ${taskStatus}"
-                    throw new RuntimeException("Unknown job status: ${taskStatus}")
+                    log.warn "[FOVUS] Unknown status of task ${taskName} of job ${jobId}: ${taskStatus}"
+                    return FovusTaskStatus.UNKNOWN
             }
         } catch (Exception e) {
-            log.error("getTaskStatus error, ex=${e.message}")
-            throw new RuntimeException("getTaskStatusError")
+            log.warn "[FOVUS] Unable to get the status of task ${taskName} of job ${jobId}: ${config.redactSecret(e.message)}"
+            return FovusTaskStatus.UNKNOWN
         }
     }
 }
 
 
-enum FovusTaskStatus {
+enum FovusTaskStatus implements FovusStatus {
     CREATED,
     COMPLETED,
     FAILED,
@@ -92,5 +86,19 @@ enum FovusTaskStatus {
     TERMINATED,
     TERMINATING,
     UNCOMPLETE,
-    WALLTIME_REACHED
+    WALLTIME_REACHED,
+    NOT_FOUND,
+    UNKNOWN;
+
+    boolean isUnknown() {
+        return this == UNKNOWN
+    }
+
+    boolean hasStarted() {
+        return this in [CREATED, RUNNING, REQUEUED] || hasEnded()
+    }
+
+    boolean hasEnded() {
+        return this in [COMPLETED, FAILED, WALLTIME_REACHED, TERMINATED, UNCOMPLETE]
+    }
 }

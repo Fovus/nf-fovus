@@ -3,6 +3,7 @@ package fovus.plugin.job
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
 import fovus.plugin.FovusConfig
+import fovus.plugin.FovusStatus
 import fovus.plugin.FovusUtil
 import java.util.concurrent.ConcurrentHashMap
 
@@ -68,9 +69,23 @@ class FovusJobClient {
         return jobId
     }
 
+    /**
+     * The status of a job, or UNKNOWN when the lookup failed. Never throws: a failed lookup must not abort the
+     * pipeline.
+     */
     FovusJobStatus getJobStatus(String jobId) {
         def command = [config.getCliPath(), 'job', 'status', '--job-id', jobId]
-        def result = FovusUtil.executeCommand(command, config.cliEnv())
+        def result
+        try {
+            result = FovusUtil.executeCommand(command, config.cliEnv())
+        } catch (Exception e) {
+            log.warn "[FOVUS] Unable to get the status of job ${jobId}: ${config.redactSecret(e.message)}"
+            return FovusJobStatus.UNKNOWN
+        }
+        if (result.exitCode != 0) {
+            log.warn "[FOVUS] Unable to get the status of job ${jobId}: ${config.redactSecret(result.error)}"
+            return FovusJobStatus.UNKNOWN
+        }
 
         def jobStatus = result.output.trim().split('\n')[-1]
         log.trace"[FOVUS] Job Id: ${jobId}, status: ${jobStatus}"
@@ -99,10 +114,25 @@ class FovusJobClient {
             case 'Cloud Strategy Optimization':
                 return FovusJobStatus.CLOUD_STRATEGY_OPTIMIZATION
             case 'Waiting':
+            case 'Waiting For License':
                 return FovusJobStatus.WAITING
+            case 'Scheduled':
+                return FovusJobStatus.SCHEDULED
+            case 'Post Processing Running':
+                return FovusJobStatus.POST_PROCESSING_RUNNING
+            case 'Infrastructure Terminated':
+                return FovusJobStatus.TERMINATED_INFRA
+            case 'Terminate Failed':
+                return FovusJobStatus.TERMINATE_FAILED
+            case 'License Timeout':
+                return FovusJobStatus.TIMEOUT
+            case 'Post Processing Failed':
+                return FovusJobStatus.POST_PROCESSING_FAILED
+            case 'Post Processing Walltime Reached':
+                return FovusJobStatus.POST_PROCESSING_WALLTIME_REACHED
             default:
-                log.error "[FOVUS] Unknown job status: ${jobStatus}"
-                throw new RuntimeException("Unknown job status: ${jobStatus}")
+                log.warn "[FOVUS] Unknown status of job ${jobId}: ${jobStatus}"
+                return FovusJobStatus.UNKNOWN
         }
     }
 
@@ -172,7 +202,7 @@ class FovusJobClient {
     }
 }
 
-enum FovusJobStatus {
+enum FovusJobStatus implements FovusStatus {
     CREATED,
     COMPLETED,
     PENDING,
@@ -191,5 +221,19 @@ enum FovusJobStatus {
     SCHEDULED,
     POST_PROCESSING_RUNNING,
     POST_PROCESSING_FAILED,
-    POST_PROCESSING_WALLTIME_REACHED
+    POST_PROCESSING_WALLTIME_REACHED,
+    UNKNOWN;
+
+    boolean isUnknown() {
+        return this == UNKNOWN
+    }
+
+    boolean hasStarted() {
+        return this in [CREATED, PENDING, PROVISIONING_INFRASTRUCTURE, RUNNING, REQUEUED] || hasEnded()
+    }
+
+    boolean hasEnded() {
+        return this in [COMPLETED, FAILED, WALLTIME_REACHED, TERMINATED, TERMINATED_INFRA, TERMINATE_FAILED, TIMEOUT,
+                        POST_PROCESSING_FAILED, POST_PROCESSING_WALLTIME_REACHED]
+    }
 }
