@@ -5,6 +5,7 @@ import fovus.plugin.job.FovusJobStatus
 import fovus.plugin.task.FovusTaskClient
 import fovus.plugin.task.FovusTaskStatus
 import nextflow.exception.ProcessException
+import nextflow.processor.TaskArrayRun
 import nextflow.processor.TaskConfig
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
@@ -39,10 +40,23 @@ class FovusTaskHandlerTest extends Specification {
         }'''
         final task = new TaskRun(name: 'align (1)', workDir: workDir, processor: Stub(TaskProcessor),
                 config: new TaskConfig([ext: [jobConfigFile: jobConfigFile.toString()]]))
+        return submitted(new FovusTaskHandler(task, newExecutor()))
+    }
+
+    /** A handler for an array of one task, just submitted as Fovus job {@code job-1}. */
+    private FovusTaskHandler newArrayHandler() {
+        final array = new TaskArrayRun(name: 'align', workDir: workDir, processor: Stub(TaskProcessor),
+                config: new TaskConfig([:]), children: [newHandler()])
+        return submitted(new FovusTaskHandler(array, newExecutor()))
+    }
+
+    private static FovusExecutor newExecutor() {
         final executor = new FovusExecutor()
         executor.fovusConfig = new FovusConfig()
+        return executor
+    }
 
-        final handler = new FovusTaskHandler(task, executor)
+    private FovusTaskHandler submitted(FovusTaskHandler handler) {
         handler.jobClient = Stub(FovusJobClient)   // never run the real Fovus CLI
         handler.jobId = 'job-1'
         handler.status = TaskStatus.SUBMITTED
@@ -169,6 +183,7 @@ class FovusTaskHandlerTest extends Specification {
         FovusJobStatus.WALLTIME_REACHED                 | 'walltime reached'
         FovusJobStatus.TERMINATED_INFRA                 | 'TERMINATED_INFRA'
         FovusJobStatus.POST_PROCESSING_FAILED           | 'POST_PROCESSING_FAILED'
+        FovusJobStatus.COMPLETED                        | 'COMPLETED without an exit code'
     }
 
     def 'a task with no Fovus record should pass on its exit code once its job ended'() {
@@ -199,6 +214,35 @@ class FovusTaskHandlerTest extends Specification {
         completed[0..28].every { !it }
         completed[29]
         handler.task.exitStatus == Integer.MAX_VALUE
+        handler.task.error instanceof ProcessException
+        handler.task.error.message.contains('after 30 attempts')
+    }
+
+    def 'a task whose status cannot be read for too long should still pass on the exit code it wrote'() {
+        given:
+        def handler = runningHandler(FovusTaskStatus.UNKNOWN)
+        workDir.resolve(TaskRun.CMD_EXIT).text = '0'
+
+        when:
+        def completed = (1..30).collect { handler.checkIfCompleted() }
+
+        then:
+        completed[29]
+        handler.task.exitStatus == 0
+        handler.task.error == null
+    }
+
+    def 'an array task should fail on its own after 30 failed job status lookups in a row'() {
+        given:
+        def handler = newArrayHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> FovusJobStatus.UNKNOWN }
+
+        when:
+        def completed = (1..30).collect { handler.checkIfRunning(); handler.checkIfCompleted() }
+
+        then:
+        completed[0..28].every { !it }
+        completed[29]
         handler.task.error instanceof ProcessException
     }
 

@@ -1,6 +1,6 @@
 package fovus.plugin.task
 
-import fovus.plugin.FovusConfig
+import fovus.plugin.FakeFovusCli
 import spock.lang.Specification
 import spock.lang.TempDir
 import spock.lang.Unroll
@@ -12,18 +12,13 @@ class FovusTaskClientTest extends Specification {
     @TempDir
     Path tempDir
 
-    /** A client whose Fovus CLI prints {@code output} and exits with {@code exitCode}. */
-    private FovusTaskClient clientPrinting(String output, int exitCode = 0) {
-        final cli = tempDir.resolve('fovus')
-        cli.text = "#!/bin/sh\ncat <<'EOF'\n${output}\nEOF\nexit ${exitCode}\n"
-        cli.toFile().setExecutable(true)
-        return new FovusTaskClient(new FovusConfig([pipelineName: 'test', cliPath: cli.toString()]))
-    }
-
     @Unroll
     def 'a task status should be read from the CLI output (#output)'() {
+        given:
+        def client = new FovusTaskClient(FakeFovusCli.printing(tempDir, output))
+
         expect:
-        clientPrinting(output).getTaskStatus('job-1', 'task-1') == status
+        client.getTaskStatus('job-1', 'task-1') == status
 
         where:
         output                                   | status
@@ -36,21 +31,27 @@ class FovusTaskClientTest extends Specification {
 
     @Unroll
     def 'a task status lookup should report UNKNOWN, not throw, when the CLI gives no usable answer (#output)'() {
+        given:
+        def client = new FovusTaskClient(FakeFovusCli.printing(tempDir, output))
+
         expect:
-        clientPrinting(output).getTaskStatus('job-1', 'task-1') == FovusTaskStatus.UNKNOWN
+        client.getTaskStatus('job-1', 'task-1') == FovusTaskStatus.UNKNOWN
 
         where:
         output << ['Error: network unreachable', '[not json]', '[{"status": "Some New Status"}]']
     }
 
     def 'a task status lookup should report UNKNOWN when the CLI fails'() {
+        given:
+        def client = new FovusTaskClient(FakeFovusCli.printing(tempDir, '[{"status": "Running"}]', 1))
+
         expect:
-        clientPrinting('[{"status": "Running"}]', 1).getTaskStatus('job-1', 'task-1') == FovusTaskStatus.UNKNOWN
+        client.getTaskStatus('job-1', 'task-1') == FovusTaskStatus.UNKNOWN
     }
 
     def 'a task status lookup should report UNKNOWN when the CLI cannot be started'() {
         given:
-        def client = new FovusTaskClient(new FovusConfig([pipelineName: 'test', cliPath: tempDir.resolve('missing-fovus').toString()]))
+        def client = new FovusTaskClient(FakeFovusCli.missing(tempDir))
 
         expect:
         client.getTaskStatus('job-1', 'task-1') == FovusTaskStatus.UNKNOWN

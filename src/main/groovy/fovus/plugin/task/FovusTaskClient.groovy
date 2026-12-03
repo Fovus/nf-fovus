@@ -69,7 +69,7 @@ class FovusTaskClient {
                     return FovusTaskStatus.UNKNOWN
             }
         } catch (Exception e) {
-            log.warn "[FOVUS] Unable to get the status of task ${taskName} of job ${jobId}: ${e.message}"
+            log.warn "[FOVUS] Unable to get the status of task ${taskName} of job ${jobId}: ${config.redactSecret(e.message)}"
             return FovusTaskStatus.UNKNOWN
         }
     }
