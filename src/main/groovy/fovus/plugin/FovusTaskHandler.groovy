@@ -180,6 +180,8 @@ class FovusTaskHandler extends TaskHandler {
         final progress = resolveTaskProgress()
         if (progress.stage == TaskProgress.Stage.UNREADABLE) {
             // Fovus uploads the exit file with the task outputs, so it is trusted only once Fovus reports the task ended
+            task.stdout = outputFile
+            task.stderr = errorFile
             task.exitStatus = Integer.MAX_VALUE
             task.error = new ProcessException("Unable to get the Fovus status of job ${jobId} after ${failedStatusLookups} attempts in a row (see the Nextflow log)")
             status = TaskStatus.COMPLETED

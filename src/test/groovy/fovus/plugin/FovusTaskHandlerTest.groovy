@@ -206,6 +206,8 @@ class FovusTaskHandlerTest extends Specification {
     def 'a task should fail on its own, not abort the run, after 30 failed status lookups in a row'() {
         given:
         def handler = runningHandler(FovusTaskStatus.UNKNOWN)
+        workDir.resolve(TaskRun.CMD_OUTFILE).text = 'task output'
+        workDir.resolve(TaskRun.CMD_ERRFILE).text = 'task error'
 
         when:
         def completed = (1..30).collect { handler.checkIfCompleted() }
@@ -216,6 +218,8 @@ class FovusTaskHandlerTest extends Specification {
         handler.task.exitStatus == Integer.MAX_VALUE
         handler.task.error instanceof ProcessException
         handler.task.error.message.contains('after 30 attempts')
+        handler.task.stdout == 'task output'
+        handler.task.stderr == 'task error'
     }
 
     def 'a task whose status cannot be read for too long should fail even with an exit code, as its outputs may still be uploading'() {
