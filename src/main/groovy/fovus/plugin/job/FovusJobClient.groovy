@@ -78,7 +78,7 @@ class FovusJobClient {
         try {
             result = FovusUtil.executeCommand(command, config.cliEnv())
         } catch (Exception e) {
-            log.warn "[FOVUS] Unable to get the status of job ${jobId}: ${e.message}"
+            log.warn "[FOVUS] Unable to get the status of job ${jobId}: ${config.redactSecret(e.message)}"
             return FovusJobStatus.UNKNOWN
         }
         if (result.exitCode != 0) {

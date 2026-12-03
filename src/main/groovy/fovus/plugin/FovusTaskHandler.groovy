@@ -89,7 +89,7 @@ class FovusTaskHandler extends TaskHandler {
             FovusTaskStatus.UNCOMPLETE
     ]
 
-    /** Failed status lookups in a row (about 5 minutes at the 10 s poll) after which the task is treated as ended */
+    /** Failed status lookups in a row (about 5 minutes at the 10 s poll) after which the task fails */
     final static int MAX_FAILED_STATUS_LOOKUPS = 30
 
     private int failedStatusLookups = 0
@@ -162,7 +162,7 @@ class FovusTaskHandler extends TaskHandler {
         return failedStatusLookups >= MAX_FAILED_STATUS_LOOKUPS ? FovusTaskStatus.UNKNOWN : null
     }
 
-    /** Whether the task has ended, or its status could not be read for too long and its exit file must decide */
+    /** Whether the task has ended, or its status could not be read for too long so it must fail */
     private boolean hasEnded(Object fovusStatus) {
         return fovusStatus in COMPLETED_RUN_STATUSES || fovusStatus in COMPLETED_JOB_STATUSES ||
                 fovusStatus == FovusTaskStatus.UNKNOWN
@@ -215,7 +215,8 @@ class FovusTaskHandler extends TaskHandler {
             return false
         }
 
-        final exitStatus = exitStatusReader.read(exitFile, task.workDir)
+        // Fovus uploads the exit file with the task outputs, so it is trusted only once Fovus reports the task ended
+        final exitStatus = taskStatus == FovusTaskStatus.UNKNOWN ? Integer.MAX_VALUE : exitStatusReader.read(exitFile, task.workDir)
         if (exitStatus == null) {
             // A temporary Fovus storage error (direct mode): check again on the next poll
             return false
