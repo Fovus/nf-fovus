@@ -67,7 +67,12 @@ class FovusTaskHandler extends TaskHandler {
             FovusJobStatus.COMPLETED,
             FovusJobStatus.FAILED,
             FovusJobStatus.WALLTIME_REACHED,
-            FovusJobStatus.TERMINATED
+            FovusJobStatus.TERMINATED,
+            FovusJobStatus.TERMINATED_INFRA,
+            FovusJobStatus.TERMINATE_FAILED,
+            FovusJobStatus.TIMEOUT,
+            FovusJobStatus.POST_PROCESSING_FAILED,
+            FovusJobStatus.POST_PROCESSING_WALLTIME_REACHED
     ]
 
     private List<FovusTaskStatus> RUNNING_RUN_STATUSES = [
@@ -83,6 +88,11 @@ class FovusTaskHandler extends TaskHandler {
             FovusTaskStatus.TERMINATED,
             FovusTaskStatus.UNCOMPLETE
     ]
+
+    /** Failed status lookups in a row (about 5 minutes at the 10 s poll) after which the task fails */
+    final static int MAX_FAILED_STATUS_LOOKUPS = 30
+
+    private int failedStatusLookups = 0
 
     final static FOVUS_JOB_CONFIG_FOLDER = "./work/.nextflow/fovus/job_config"
 
@@ -125,29 +135,63 @@ class FovusTaskHandler extends TaskHandler {
             return false
         }
 
-        if (this.task instanceof TaskArrayRun) {
-            log.debug("TaskArrayRun is detected: ${this.task} jobId: --> $jobId")
-
-            final jobStatus = jobClient.getJobStatus(jobId)
-            // Include completed statuses for very quick job that completed before running status is detected
-            final isRunning = (jobStatus in RUNNING_JOB_STATUSES) || (jobStatus in COMPLETED_JOB_STATUSES)
-
-            if (isRunning) {
-                status = TaskStatus.RUNNING
-            }
-
-            return isRunning
-        }
-        final taskName = this.task.workDirStr.split("/")[-1];
-        final taskStatus = taskClient.getTaskStatus(jobId, taskName)
+        final fovusStatus = lookUpFovusStatus()
         // Include completed statuses for very quick tasks that completed before running status is detected
-        final isRunning = (taskStatus in RUNNING_RUN_STATUSES) || (taskStatus in COMPLETED_RUN_STATUSES)
+        final isRunning = fovusStatus in RUNNING_RUN_STATUSES || fovusStatus in COMPLETED_RUN_STATUSES ||
+                fovusStatus in RUNNING_JOB_STATUSES || fovusStatus in COMPLETED_JOB_STATUSES
 
         if (isRunning) {
             status = TaskStatus.RUNNING
         }
 
         return isRunning
+    }
+
+    /**
+     * The Fovus status of this task: its job status for an array task, else its task status. Returns null when there
+     * is nothing to act on yet, and fails the task after {@link #MAX_FAILED_STATUS_LOOKUPS} failed lookups in a row.
+     */
+    private Object lookUpFovusStatus() {
+        final fovusStatus = lookUpFovusStatusOnce()
+        final failed = fovusStatus == FovusTaskStatus.UNKNOWN || fovusStatus == FovusJobStatus.UNKNOWN
+        failedStatusLookups = failed ? failedStatusLookups + 1 : 0
+
+        if (failedStatusLookups >= MAX_FAILED_STATUS_LOOKUPS) {
+            task.exitStatus = Integer.MAX_VALUE
+            task.error = new ProcessException("Unable to get the Fovus status of job ${jobId} after ${failedStatusLookups} attempts in a row")
+            status = TaskStatus.COMPLETED
+        }
+
+        return failed ? null : fovusStatus
+    }
+
+    /** One status lookup: a Fovus status, null when there is nothing to act on yet, or UNKNOWN when it failed */
+    private Object lookUpFovusStatusOnce() {
+        if (task instanceof TaskArrayRun) {
+            return jobClient.getJobStatus(jobId)
+        }
+
+        FovusJobStatus jobStatus = null
+        if (isSubmitted()) {
+            // A queued job stays Created, and Fovus writes its task record only once the job leaves the queue
+            jobStatus = jobClient.getJobStatus(jobId)
+            if (jobStatus == FovusJobStatus.CREATED) {
+                return null
+            }
+            if (jobStatus == FovusJobStatus.UNKNOWN) {
+                return jobStatus
+            }
+        }
+
+        final taskName = task.workDirStr.split("/")[-1]
+        final taskStatus = taskClient.getTaskStatus(jobId, taskName)
+        if (taskStatus != FovusTaskStatus.NOT_FOUND) {
+            return taskStatus
+        }
+
+        // No task record although the job left the queue: finish the task once its job ended, else wait
+        jobStatus = jobStatus ?: jobClient.getJobStatus(jobId)
+        return jobStatus in COMPLETED_JOB_STATUSES || jobStatus == FovusJobStatus.UNKNOWN ? jobStatus : null
     }
 
 
@@ -163,23 +207,12 @@ class FovusTaskHandler extends TaskHandler {
             return false
         }
 
-        def taskStatus
-        if (this.task instanceof TaskArrayRun) {
-            log.debug("TaskArrayRun is detected: ${this.task} jobId: --> $jobId")
-            taskStatus = jobClient.getJobStatus(jobId)
-            final isJobTerminated = taskStatus in COMPLETED_JOB_STATUSES
-
-            if (!isJobTerminated) {
-                return false
-            }
-        } else {
-            final taskName = this.task.workDirStr.split("/")[-1];
-            taskStatus = taskClient.getTaskStatus(jobId, taskName)
-            final isRunTerminated = taskStatus in COMPLETED_RUN_STATUSES
-
-            if (!isRunTerminated) {
-                return false
-            }
+        final taskStatus = lookUpFovusStatus()
+        if (isCompleted()) {
+            return true
+        }
+        if (!(taskStatus in COMPLETED_RUN_STATUSES || taskStatus in COMPLETED_JOB_STATUSES)) {
+            return false
         }
 
         final exitStatus = exitStatusReader.read(exitFile, task.workDir)
@@ -212,6 +245,13 @@ class FovusTaskHandler extends TaskHandler {
                     break
                 case FovusTaskStatus.UNCOMPLETE:
                     task.error = new ProcessException("Job ${jobId} uncomplete")
+                    break
+                case FovusJobStatus.TERMINATED_INFRA:
+                case FovusJobStatus.TERMINATE_FAILED:
+                case FovusJobStatus.TIMEOUT:
+                case FovusJobStatus.POST_PROCESSING_FAILED:
+                case FovusJobStatus.POST_PROCESSING_WALLTIME_REACHED:
+                    task.error = new ProcessException("Job ${jobId} ended with status ${taskStatus}")
                     break
             }
 

@@ -1,5 +1,7 @@
 package fovus.plugin
 
+import fovus.plugin.job.FovusJobClient
+import fovus.plugin.job.FovusJobStatus
 import fovus.plugin.task.FovusTaskClient
 import fovus.plugin.task.FovusTaskStatus
 import nextflow.exception.ProcessException
@@ -20,6 +22,14 @@ class FovusTaskHandlerTest extends Specification {
 
     /** A handler for a submitted, running task whose Fovus task reports {@code fovusStatus}. */
     private FovusTaskHandler runningHandler(FovusTaskStatus fovusStatus) {
+        final handler = newHandler()
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> fovusStatus }
+        handler.status = TaskStatus.RUNNING
+        return handler
+    }
+
+    /** A handler for a task just submitted as Fovus job {@code job-1}, with no Fovus status stubbed yet. */
+    private FovusTaskHandler newHandler() {
         final jobConfigFile = workDir.resolve('job_config.json')
         jobConfigFile.text = '''{
             "environment": {"containerized": {"container": "Docker", "version": "20.10.18", "imagePath": "ubuntu"}},
@@ -33,9 +43,9 @@ class FovusTaskHandlerTest extends Specification {
         executor.fovusConfig = new FovusConfig()
 
         final handler = new FovusTaskHandler(task, executor)
-        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> fovusStatus }
+        handler.jobClient = Stub(FovusJobClient)   // never run the real Fovus CLI
         handler.jobId = 'job-1'
-        handler.status = TaskStatus.RUNNING
+        handler.status = TaskStatus.SUBMITTED
         return handler
     }
 
@@ -93,5 +103,132 @@ class FovusTaskHandlerTest extends Specification {
 
         expect:
         !handler.checkIfCompleted()
+    }
+
+    def 'a task whose job is still queued should keep waiting, however long, without looking up its task'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> FovusJobStatus.CREATED }
+        handler.taskClient = Mock(FovusTaskClient)
+
+        when:
+        def started = (1..100).collect { handler.checkIfRunning() || handler.checkIfCompleted() }
+
+        then:
+        started.every { !it }
+        handler.status == TaskStatus.SUBMITTED
+        handler.task.error == null
+        0 * handler.taskClient.getTaskStatus(*_)
+    }
+
+    def 'a task with no Fovus record should keep waiting while its job is active'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> FovusJobStatus.RUNNING }
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> FovusTaskStatus.NOT_FOUND }
+
+        expect:
+        !handler.checkIfRunning()
+        !handler.checkIfCompleted()
+        handler.status == TaskStatus.SUBMITTED
+    }
+
+    def 'a task should be followed by its task status once its job leaves the queue'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >>> [FovusJobStatus.CREATED, FovusJobStatus.RUNNING] }
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> FovusTaskStatus.RUNNING }
+
+        expect:
+        !handler.checkIfRunning()
+        handler.checkIfRunning()
+        handler.status == TaskStatus.RUNNING
+    }
+
+    @Unroll
+    def 'a task with no Fovus record should fail with the reason its job ended (#jobStatus)'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> jobStatus }
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> FovusTaskStatus.NOT_FOUND }
+
+        when:
+        handler.checkIfRunning()
+        def completed = handler.checkIfCompleted()
+
+        then:
+        completed
+        handler.task.exitStatus == Integer.MAX_VALUE
+        handler.task.error instanceof ProcessException
+        handler.task.error.message.contains(reason)
+
+        where:
+        jobStatus                                       | reason
+        FovusJobStatus.FAILED                           | 'failed'
+        FovusJobStatus.TERMINATED                       | 'terminated'
+        FovusJobStatus.WALLTIME_REACHED                 | 'walltime reached'
+        FovusJobStatus.TERMINATED_INFRA                 | 'TERMINATED_INFRA'
+        FovusJobStatus.POST_PROCESSING_FAILED           | 'POST_PROCESSING_FAILED'
+    }
+
+    def 'a task with no Fovus record should pass on its exit code once its job ended'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> FovusJobStatus.COMPLETED }
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> FovusTaskStatus.NOT_FOUND }
+        workDir.resolve(TaskRun.CMD_EXIT).text = '0'
+
+        when:
+        handler.checkIfRunning()
+        def completed = handler.checkIfCompleted()
+
+        then:
+        completed
+        handler.task.exitStatus == 0
+        handler.task.error == null
+    }
+
+    def 'a task should fail on its own, not abort the run, after 30 failed status lookups in a row'() {
+        given:
+        def handler = runningHandler(FovusTaskStatus.UNKNOWN)
+
+        when:
+        def completed = (1..30).collect { handler.checkIfCompleted() }
+
+        then:
+        completed[0..28].every { !it }
+        completed[29]
+        handler.task.exitStatus == Integer.MAX_VALUE
+        handler.task.error instanceof ProcessException
+    }
+
+    def 'a status lookup that succeeds should restart the count of failed lookups'() {
+        given:
+        def handler = newHandler()
+        handler.status = TaskStatus.RUNNING
+        handler.taskClient = Stub(FovusTaskClient) {
+            getTaskStatus('job-1', _) >>> [FovusTaskStatus.UNKNOWN] * 29 + [FovusTaskStatus.RUNNING] + [FovusTaskStatus.UNKNOWN] * 29
+        }
+
+        when:
+        def completed = (1..59).collect { handler.checkIfCompleted() }
+
+        then:
+        completed.every { !it }
+        handler.task.error == null
+    }
+
+    def 'a queued task should fail on its own after 30 failed job status lookups in a row'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> FovusJobStatus.UNKNOWN }
+
+        when:
+        def completed = (1..30).collect { handler.checkIfRunning(); handler.checkIfCompleted() }
+
+        then:
+        completed[0..28].every { !it }
+        completed[29]
+        handler.task.error instanceof ProcessException
     }
 }
