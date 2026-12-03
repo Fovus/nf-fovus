@@ -262,6 +262,43 @@ class FovusTaskHandlerTest extends Specification {
         handler.task.error == null
     }
 
+    def 'a queued task should keep waiting through failed lookups, and start once Fovus answers and the job leaves the queue'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) {
+            getJobStatus('job-1') >>> [FovusJobStatus.UNKNOWN] * 29 + [FovusJobStatus.CREATED] +
+                    [FovusJobStatus.UNKNOWN] * 29 + [FovusJobStatus.RUNNING]
+        }
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> FovusTaskStatus.RUNNING }
+
+        when:
+        def started = (1..59).collect { handler.checkIfRunning() || handler.checkIfCompleted() }
+
+        then:
+        started.every { !it }
+        handler.status == TaskStatus.SUBMITTED
+        handler.task.error == null
+
+        and:
+        handler.checkIfRunning()
+        handler.status == TaskStatus.RUNNING
+    }
+
+    def 'a task whose job left the queue should fail on its own after 30 failed task lookups in a row'() {
+        given:
+        def handler = newHandler()
+        handler.jobClient = Stub(FovusJobClient) { getJobStatus('job-1') >> FovusJobStatus.RUNNING }
+        handler.taskClient = Stub(FovusTaskClient) { getTaskStatus('job-1', _) >> FovusTaskStatus.UNKNOWN }
+
+        when:
+        def completed = (1..30).collect { handler.checkIfRunning(); handler.checkIfCompleted() }
+
+        then:
+        completed[0..28].every { !it }
+        completed[29]
+        handler.task.error instanceof ProcessException
+    }
+
     def 'a queued task should fail on its own after 30 failed job status lookups in a row'() {
         given:
         def handler = newHandler()
