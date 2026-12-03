@@ -4,6 +4,7 @@ import groovy.json.JsonSlurper
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
 import fovus.plugin.FovusConfig
+import fovus.plugin.FovusStatus
 import fovus.plugin.FovusUtil
 
 /**
@@ -76,7 +77,7 @@ class FovusTaskClient {
 }
 
 
-enum FovusTaskStatus {
+enum FovusTaskStatus implements FovusStatus {
     CREATED,
     COMPLETED,
     FAILED,
@@ -87,5 +88,17 @@ enum FovusTaskStatus {
     UNCOMPLETE,
     WALLTIME_REACHED,
     NOT_FOUND,
-    UNKNOWN
+    UNKNOWN;
+
+    boolean isUnknown() {
+        return this == UNKNOWN
+    }
+
+    boolean hasStarted() {
+        return this in [CREATED, RUNNING, REQUEUED] || hasEnded()
+    }
+
+    boolean hasEnded() {
+        return this in [COMPLETED, FAILED, WALLTIME_REACHED, TERMINATED, UNCOMPLETE]
+    }
 }

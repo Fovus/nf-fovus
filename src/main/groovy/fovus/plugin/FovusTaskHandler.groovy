@@ -55,40 +55,6 @@ class FovusTaskHandler extends TaskHandler {
 
     private final ExitStatusReader exitStatusReader = new ExitStatusReader()
 
-    private List<FovusJobStatus> RUNNING_JOB_STATUSES = [
-            FovusJobStatus.PENDING,
-            FovusJobStatus.PROVISIONING_INFRASTRUCTURE,
-            FovusJobStatus.CREATED,
-            FovusJobStatus.RUNNING,
-            FovusJobStatus.REQUEUED,
-    ]
-
-    private List<FovusJobStatus> COMPLETED_JOB_STATUSES = [
-            FovusJobStatus.COMPLETED,
-            FovusJobStatus.FAILED,
-            FovusJobStatus.WALLTIME_REACHED,
-            FovusJobStatus.TERMINATED,
-            FovusJobStatus.TERMINATED_INFRA,
-            FovusJobStatus.TERMINATE_FAILED,
-            FovusJobStatus.TIMEOUT,
-            FovusJobStatus.POST_PROCESSING_FAILED,
-            FovusJobStatus.POST_PROCESSING_WALLTIME_REACHED
-    ]
-
-    private List<FovusTaskStatus> RUNNING_RUN_STATUSES = [
-            FovusTaskStatus.CREATED,
-            FovusTaskStatus.RUNNING,
-            FovusTaskStatus.REQUEUED,
-    ]
-
-    private List<FovusTaskStatus> COMPLETED_RUN_STATUSES = [
-            FovusTaskStatus.COMPLETED,
-            FovusTaskStatus.FAILED,
-            FovusTaskStatus.WALLTIME_REACHED,
-            FovusTaskStatus.TERMINATED,
-            FovusTaskStatus.UNCOMPLETE
-    ]
-
     /** Failed status lookups in a row (about 5 minutes at the 10 s poll) after which the task fails */
     final static int MAX_FAILED_STATUS_LOOKUPS = 30
 
@@ -135,10 +101,9 @@ class FovusTaskHandler extends TaskHandler {
             return false
         }
 
-        final fovusStatus = lookUpFovusStatus()
-        // Include ended statuses for very quick tasks that completed before running status is detected
-        final isRunning = fovusStatus in RUNNING_RUN_STATUSES || fovusStatus in RUNNING_JOB_STATUSES ||
-                hasEnded(fovusStatus)
+        // An ended task, or one whose status cannot be read, is marked running too, so checkIfCompleted finishes it in
+        // the same poll. This also catches very quick tasks that ended before they were seen running.
+        final isRunning = resolveTaskProgress().stage != TaskProgress.Stage.WAITING
 
         if (isRunning) {
             status = TaskStatus.RUNNING
@@ -148,28 +113,30 @@ class FovusTaskHandler extends TaskHandler {
     }
 
     /**
-     * The Fovus status of this task (its job status for an array task), null when there is nothing to act on yet,
-     * or UNKNOWN once {@link #MAX_FAILED_STATUS_LOOKUPS} lookups in a row have failed.
+     * What this poll of Fovus means for the task. A failed lookup means waiting, until
+     * {@link #MAX_FAILED_STATUS_LOOKUPS} failed lookups in a row make the task UNREADABLE.
      */
-    private Object lookUpFovusStatus() {
+    private TaskProgress resolveTaskProgress() {
         final fovusStatus = lookUpFovusStatusOnce()
-        final failed = fovusStatus == FovusTaskStatus.UNKNOWN || fovusStatus == FovusJobStatus.UNKNOWN
-        failedStatusLookups = failed ? failedStatusLookups + 1 : 0
+        failedStatusLookups = fovusStatus.isUnknown() ? failedStatusLookups + 1 : 0
 
-        if (!failed) {
-            return fovusStatus
+        if (failedStatusLookups >= MAX_FAILED_STATUS_LOOKUPS) {
+            return new TaskProgress(TaskProgress.Stage.UNREADABLE, fovusStatus)
         }
-        return failedStatusLookups >= MAX_FAILED_STATUS_LOOKUPS ? FovusTaskStatus.UNKNOWN : null
+        if (fovusStatus.hasEnded()) {
+            return new TaskProgress(TaskProgress.Stage.ENDED, fovusStatus)
+        }
+        if (fovusStatus.hasStarted()) {
+            return new TaskProgress(TaskProgress.Stage.STARTED, fovusStatus)
+        }
+        return new TaskProgress(TaskProgress.Stage.WAITING, fovusStatus)
     }
 
-    /** Whether the task has ended, or its status could not be read for too long so it must fail */
-    private boolean hasEnded(Object fovusStatus) {
-        return fovusStatus in COMPLETED_RUN_STATUSES || fovusStatus in COMPLETED_JOB_STATUSES ||
-                fovusStatus == FovusTaskStatus.UNKNOWN
-    }
-
-    /** One status lookup: a Fovus status, null when there is nothing to act on yet, or UNKNOWN when it failed */
-    private Object lookUpFovusStatusOnce() {
+    /**
+     * The Fovus status of this task from one round of Fovus CLI calls: its task status, or its job status for an
+     * array task and for a task with no Fovus record whose job has ended. UNKNOWN when a lookup failed.
+     */
+    private FovusStatus lookUpFovusStatusOnce() {
         if (task instanceof TaskArrayRun) {
             return jobClient.getJobStatus(jobId)
         }
@@ -179,9 +146,9 @@ class FovusTaskHandler extends TaskHandler {
             // A queued job stays Created, and Fovus writes its task record only once the job leaves the queue
             jobStatus = jobClient.getJobStatus(jobId)
             if (jobStatus == FovusJobStatus.CREATED) {
-                return null
+                return FovusTaskStatus.NOT_FOUND
             }
-            if (jobStatus == FovusJobStatus.UNKNOWN) {
+            if (jobStatus.isUnknown()) {
                 return jobStatus
             }
         }
@@ -192,9 +159,9 @@ class FovusTaskHandler extends TaskHandler {
             return taskStatus
         }
 
-        // No task record although the job left the queue: finish the task once its job ended, else wait
+        // No task record although the job left the queue: the job tells whether the task ended
         jobStatus = jobStatus ?: jobClient.getJobStatus(jobId)
-        return jobStatus in COMPLETED_JOB_STATUSES || jobStatus == FovusJobStatus.UNKNOWN ? jobStatus : null
+        return jobStatus.hasEnded() || jobStatus.isUnknown() ? jobStatus : taskStatus
     }
 
 
@@ -210,13 +177,19 @@ class FovusTaskHandler extends TaskHandler {
             return false
         }
 
-        final taskStatus = lookUpFovusStatus()
-        if (!hasEnded(taskStatus)) {
+        final progress = resolveTaskProgress()
+        if (progress.stage == TaskProgress.Stage.UNREADABLE) {
+            // Fovus uploads the exit file with the task outputs, so it is trusted only once Fovus reports the task ended
+            task.exitStatus = Integer.MAX_VALUE
+            task.error = new ProcessException("Unable to get the Fovus status of job ${jobId} after ${failedStatusLookups} attempts in a row (see the Nextflow log)")
+            status = TaskStatus.COMPLETED
+            return true
+        }
+        if (progress.stage != TaskProgress.Stage.ENDED) {
             return false
         }
 
-        // Fovus uploads the exit file with the task outputs, so it is trusted only once Fovus reports the task ended
-        final exitStatus = taskStatus == FovusTaskStatus.UNKNOWN ? Integer.MAX_VALUE : exitStatusReader.read(exitFile, task.workDir)
+        final exitStatus = exitStatusReader.read(exitFile, task.workDir)
         if (exitStatus == null) {
             // A temporary Fovus storage error (direct mode): check again on the next poll
             return false
@@ -231,7 +204,8 @@ class FovusTaskHandler extends TaskHandler {
         // process's errorStrategy sees the same result here as anywhere else. The Fovus status only explains
         // an exit status that is missing.
         if (exitStatus == Integer.MAX_VALUE) {
-            switch (taskStatus) {
+            final fovusStatus = progress.fovusStatus
+            switch (fovusStatus) {
                 case FovusJobStatus.FAILED:
                 case FovusTaskStatus.FAILED:
                     task.error = new ProcessException("Job ${jobId} failed")
@@ -247,16 +221,13 @@ class FovusTaskHandler extends TaskHandler {
                 case FovusTaskStatus.UNCOMPLETE:
                     task.error = new ProcessException("Job ${jobId} uncomplete")
                     break
-                case FovusTaskStatus.UNKNOWN:
-                    task.error = new ProcessException("Unable to get the Fovus status of job ${jobId} after ${failedStatusLookups} attempts in a row (see the Nextflow log)")
-                    break
             }
 
             if (!task.error && exitStatusReader.failure) {
                 task.error = new ProcessException("Unable to read the task results from Fovus storage: ${exitStatusReader.failure.message}")
             }
-            if (!task.error && taskStatus in COMPLETED_JOB_STATUSES) {
-                task.error = new ProcessException("Job ${jobId} ended with status ${taskStatus} without an exit code")
+            if (!task.error && fovusStatus instanceof FovusJobStatus) {
+                task.error = new ProcessException("Job ${jobId} ended with status ${fovusStatus} without an exit code")
             }
         }
 

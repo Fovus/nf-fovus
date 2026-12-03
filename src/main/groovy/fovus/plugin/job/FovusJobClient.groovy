@@ -3,6 +3,7 @@ package fovus.plugin.job
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
 import fovus.plugin.FovusConfig
+import fovus.plugin.FovusStatus
 import fovus.plugin.FovusUtil
 import java.util.concurrent.ConcurrentHashMap
 
@@ -201,7 +202,7 @@ class FovusJobClient {
     }
 }
 
-enum FovusJobStatus {
+enum FovusJobStatus implements FovusStatus {
     CREATED,
     COMPLETED,
     PENDING,
@@ -221,5 +222,18 @@ enum FovusJobStatus {
     POST_PROCESSING_RUNNING,
     POST_PROCESSING_FAILED,
     POST_PROCESSING_WALLTIME_REACHED,
-    UNKNOWN
+    UNKNOWN;
+
+    boolean isUnknown() {
+        return this == UNKNOWN
+    }
+
+    boolean hasStarted() {
+        return this in [CREATED, PENDING, PROVISIONING_INFRASTRUCTURE, RUNNING, REQUEUED] || hasEnded()
+    }
+
+    boolean hasEnded() {
+        return this in [COMPLETED, FAILED, WALLTIME_REACHED, TERMINATED, TERMINATED_INFRA, TERMINATE_FAILED, TIMEOUT,
+                        POST_PROCESSING_FAILED, POST_PROCESSING_WALLTIME_REACHED]
+    }
 }
