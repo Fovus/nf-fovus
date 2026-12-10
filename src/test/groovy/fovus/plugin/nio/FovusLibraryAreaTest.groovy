@@ -11,8 +11,8 @@ import spock.lang.Unroll
 
 import java.nio.file.AccessDeniedException
 import java.nio.file.AccessMode
-import java.nio.file.Files
 import java.nio.file.DirectoryStream
+import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
 import java.nio.file.Path
@@ -132,14 +132,14 @@ class FovusLibraryAreaTest extends Specification {
         e.message.contains(LIBRARY_READ_ONLY)
 
         where:
-        operation                  | action
-        'newByteChannel for WRITE' | { Path inLibrary, Path inFiles -> Files.newByteChannel(inLibrary, StandardOpenOption.WRITE) }
-        'delete'                   | { Path inLibrary, Path inFiles -> Files.delete(inLibrary) }
-        'copy target'              | { Path inLibrary, Path inFiles -> Files.copy(inFiles, inLibrary) }
+        operation                   | action
+        'newByteChannel for WRITE'  | { Path inLibrary, Path inFiles -> Files.newByteChannel(inLibrary, StandardOpenOption.WRITE) }
+        'delete'                    | { Path inLibrary, Path inFiles -> Files.delete(inLibrary) }
+        'copy target'               | { Path inLibrary, Path inFiles -> Files.copy(inFiles, inLibrary) }
         'newByteChannel for APPEND' | { Path inLibrary, Path inFiles -> Files.newByteChannel(inLibrary, StandardOpenOption.APPEND) }
-        'createDirectory'          | { Path inLibrary, Path inFiles -> Files.createDirectory(inLibrary) }
-        'move source'              | { Path inLibrary, Path inFiles -> Files.move(inLibrary, inFiles) }
-        'move target'              | { Path inLibrary, Path inFiles -> Files.move(inFiles, inLibrary) }
+        'createDirectory'           | { Path inLibrary, Path inFiles -> Files.createDirectory(inLibrary) }
+        'move source'               | { Path inLibrary, Path inFiles -> Files.move(inLibrary, inFiles) }
+        'move target'               | { Path inLibrary, Path inFiles -> Files.move(inFiles, inLibrary) }
     }
 
     @Unroll
@@ -431,9 +431,9 @@ class FovusLibraryAreaTest extends Specification {
         uploaded == ['ACGT']
 
         where:
-        route                             | action
-        'provider upload'                 | { Path from, Path to -> from.fileSystem.provider().upload(from, to, StandardCopyOption.REPLACE_EXISTING) }
-        'Files.copy between fovus paths'  | { Path from, Path to -> Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING) }
+        route                            | action
+        'provider upload'                | { Path from, Path to -> from.fileSystem.provider().upload(from, to, StandardCopyOption.REPLACE_EXISTING) }
+        'Files.copy between fovus paths' | { Path from, Path to -> Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING) }
     }
 
     def 'a library file should not be uploaded into jobs or library'() {
