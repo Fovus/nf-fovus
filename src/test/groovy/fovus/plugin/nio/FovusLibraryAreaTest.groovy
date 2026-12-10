@@ -12,8 +12,11 @@ import spock.lang.Unroll
 import java.nio.file.AccessDeniedException
 import java.nio.file.AccessMode
 import java.nio.file.Files
+import java.nio.file.DirectoryStream
 import java.nio.file.NoSuchFileException
+import java.nio.file.NotDirectoryException
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 
@@ -133,6 +136,10 @@ class FovusLibraryAreaTest extends Specification {
         'newByteChannel for WRITE' | { Path inLibrary, Path inFiles -> Files.newByteChannel(inLibrary, StandardOpenOption.WRITE) }
         'delete'                   | { Path inLibrary, Path inFiles -> Files.delete(inLibrary) }
         'copy target'              | { Path inLibrary, Path inFiles -> Files.copy(inFiles, inLibrary) }
+        'newByteChannel for APPEND' | { Path inLibrary, Path inFiles -> Files.newByteChannel(inLibrary, StandardOpenOption.APPEND) }
+        'createDirectory'          | { Path inLibrary, Path inFiles -> Files.createDirectory(inLibrary) }
+        'move source'              | { Path inLibrary, Path inFiles -> Files.move(inLibrary, inFiles) }
+        'move target'              | { Path inLibrary, Path inFiles -> Files.move(inFiles, inLibrary) }
     }
 
     @Unroll
@@ -146,6 +153,7 @@ class FovusLibraryAreaTest extends Specification {
         def exists = Files.exists(library)
         def regularFile = Files.isRegularFile(library)
         def size = Files.size(library)
+        def modifiedTime = Files.getLastModifiedTime(library)
         def content = Files.readString(library)
         def streamed = Files.newInputStream(library).withCloseable { it.text }
         provider.checkAccess(library, AccessMode.READ)
@@ -154,6 +162,7 @@ class FovusLibraryAreaTest extends Specification {
         exists
         regularFile
         size == 4
+        modifiedTime == Files.getLastModifiedTime(provider.libraryMount.root.resolve('shared/ref.fa'))
         content == 'ACGT'
         streamed == 'ACGT'
         0 * s3._
@@ -171,9 +180,11 @@ class FovusLibraryAreaTest extends Specification {
 
         when:
         def directory = Files.isDirectory(fovus('library/shared'))
+        def size = Files.size(fovus('library/shared'))
 
         then:
         directory
+        size == 0
         0 * s3._
         0 * transfers._
 
@@ -308,5 +319,136 @@ class FovusLibraryAreaTest extends Specification {
         expect:
         !provider.canUpload(source, fovus('library/x'))
         provider.canUpload(source, fovus('files/x'))
+    }
+
+    @Unroll
+    def 'a library folder should list through the mount as library paths with no S3 call, client attached: #clientAttached'() {
+        given:
+        if (clientAttached) attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+        mountFile('shared/notes.txt', 'n')
+        mountFile('shared/index/ref.fai', 'ref')
+
+        when:
+        def all = Files.newDirectoryStream(fovus('library/shared')).withCloseable { it.toList() }
+        def fasta = Files.newDirectoryStream(fovus('library/shared'), { Path entry -> entry.fileName.toString().endsWith('.fa') } as DirectoryStream.Filter<Path>)
+                .withCloseable { it.toList() }
+
+        then:
+        all*.toString().sort() == ['/fovus-storage/library/shared/index', '/fovus-storage/library/shared/notes.txt', '/fovus-storage/library/shared/ref.fa']
+        all.every { it instanceof FovusPath && (it as FovusPath).fileType == 'library' }
+        fasta*.toString() == ['/fovus-storage/library/shared/ref.fa']
+        0 * s3._
+        0 * transfers._
+
+        where:
+        clientAttached << [true, false]
+    }
+
+    def 'the library area root should list its folders through the mount'() {
+        given:
+        mountFile('shared/ref.fa', 'ACGT')
+
+        when:
+        def entries = Files.newDirectoryStream(fovus('library')).withCloseable { it.toList() }
+
+        then:
+        entries*.toString() == ['/fovus-storage/library/shared']
+    }
+
+    def 'listing a library folder that is missing or is a file should fail like a local folder'() {
+        given:
+        mountFile('shared/ref.fa', 'ACGT')
+
+        when:
+        Files.newDirectoryStream(fovus('library/absent'))
+
+        then:
+        thrown(NoSuchFileException)
+
+        when:
+        Files.newDirectoryStream(fovus('library/shared/ref.fa'))
+
+        then:
+        thrown(NotDirectoryException)
+    }
+
+    def 'listing a library folder without the mount should fail with the mount path'() {
+        when:
+        Files.newDirectoryStream(fovus('library/shared'))
+
+        then:
+        def e = thrown(IOException)
+        e.message.contains(provider.libraryMount.root.toString())
+        e.message.contains(MOUNT_MESSAGE)
+    }
+
+    @Unroll
+    def 'a library key that climbs out of the mount should not be found: #operation'() {
+        given:
+        mountFile('shared/ref.fa', 'ACGT')
+        Files.writeString(tempDir.resolve('mount/secret.txt'), 'secret')
+        def escaping = fovus('library/../secret.txt')
+
+        when:
+        action.call(escaping)
+
+        then:
+        thrown(NoSuchFileException)
+
+        where:
+        operation        | action
+        'readAttributes' | { Path path -> Files.readAttributes(path, BasicFileAttributes) }
+        'newInputStream' | { Path path -> Files.newInputStream(path) }
+    }
+
+    def 'a library key that climbs out of the mount should not exist'() {
+        given:
+        mountFile('shared/ref.fa', 'ACGT')
+        Files.writeString(tempDir.resolve('mount/secret.txt'), 'secret')
+
+        expect:
+        !Files.exists(fovus('library/../secret.txt'))
+    }
+
+    @Unroll
+    def 'a library file should be uploaded from the mount to a writable area with no S3 read: #route'() {
+        given:
+        attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+        def uploaded = []
+        def library = fovus('library/shared/ref.fa')
+        def target = fovus('files/out/ref.fa')
+
+        when:
+        action.call(library, target)
+
+        then:
+        1 * transfers.uploadFile(_ as Path, 'files/out/ref.fa') >> { Path file, String key -> uploaded << file.text }
+        0 * transfers._
+        0 * s3.getObject(*_)
+        0 * s3.listObjectsV2(*_)
+        uploaded == ['ACGT']
+
+        where:
+        route                             | action
+        'provider upload'                 | { Path from, Path to -> from.fileSystem.provider().upload(from, to, StandardCopyOption.REPLACE_EXISTING) }
+        'Files.copy between fovus paths'  | { Path from, Path to -> Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING) }
+    }
+
+    def 'a library file should not be uploaded into jobs or library'() {
+        given:
+        attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+
+        when:
+        Files.copy(fovus('library/shared/ref.fa'), fovus(target), StandardCopyOption.REPLACE_EXISTING)
+
+        then:
+        thrown(AccessDeniedException)
+        0 * transfers._
+
+        where:
+        target << ['jobs/j-1/ref.fa', 'library/shared/copy.fa']
     }
 }

@@ -152,6 +152,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
 
     @Override
     public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
+        if (isLibrary(dir)) {
+            return libraryMount.newDirectoryStream(fovus(dir), filter);
+        }
         return storage().newDirectoryStream(fovus(dir), filter);
     }
 
@@ -164,8 +167,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
      */
     @Override
     public boolean canUpload(Path source, Path target) {
-        return target instanceof FovusPath && !FovusPath.JOBS.equals(((FovusPath) target).getFileType())
-                && !isLibrary(target);
+        return target instanceof FovusPath && !isJobs(target) && !isLibrary(target);
     }
 
     @Override
@@ -185,7 +187,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     @Override
     public void upload(Path localFile, Path remoteDestination, CopyOption... options) throws IOException {
         refuseLibraryWrite(remoteDestination);
-        storage().upload(localFile, fovus(remoteDestination), options);
+        storage().upload(localOrMountedFile(localFile), fovus(remoteDestination), options);
     }
 
     @Override
@@ -239,6 +241,10 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     public void copy(Path source, Path target, CopyOption... options)
             throws IOException {
         refuseLibraryWrite(target);
+        if (isLibrary(source)) {
+            storage().upload(mountedLibraryPath(source), fovus(target), options);
+            return;
+        }
         storage().copy(fovus(source), fovus(target), options);
     }
 
@@ -322,7 +328,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         if (isLibrary(fovusPath)) {
             final BasicFileAttributes mounted = Files.readAttributes(mountedLibraryPath(fovusPath), BasicFileAttributes.class);
             final String key = S3Storage.keyOf(fovusPath) + (mounted.isDirectory() ? "/" : "");
-            return new FovusFileAttributes(key, mounted.lastModifiedTime(), mounted.size(), mounted.isDirectory(), mounted.isRegularFile());
+            final long size = mounted.isDirectory() ? 0 : mounted.size();
+            return new FovusFileAttributes(key, mounted.lastModifiedTime(), size, mounted.isDirectory(), mounted.isRegularFile());
         }
         return storage().readAttributes(fovusPath);
     }
@@ -352,7 +359,11 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         }
         if (isLibrary(fovusPath)) {
             requireLibraryMount();
-            return Files.exists(libraryMount.localPathOf(fovusPath));
+            try {
+                return Files.exists(libraryMount.localPathOf(fovusPath));
+            } catch (IOException e) {
+                return false;
+            }
         }
         // Before the S3 client is attached this throws, with the reason, rather than report a missing file
         try {
@@ -362,8 +373,16 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         }
     }
 
+    private static boolean isJobs(Path path) {
+        return path instanceof FovusPath && FovusPath.JOBS.equals(((FovusPath) path).getFileType());
+    }
+
     private static boolean isLibrary(Path path) {
         return path instanceof FovusPath && FovusPath.LIBRARY.equals(((FovusPath) path).getFileType());
+    }
+
+    private Path localOrMountedFile(Path path) throws IOException {
+        return isLibrary(path) ? mountedLibraryPath(path) : path;
     }
 
     private Path mountedLibraryPath(Path path) throws IOException {
