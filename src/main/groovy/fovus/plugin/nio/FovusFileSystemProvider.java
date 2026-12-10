@@ -72,6 +72,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             "Fovus storage paths (fovus://) can only be used in direct mode (workDir = 'fovus:///fovus-storage/pipelines'), "
             + "after the Fovus executor has started. With a Fovus storage mount, use the mounted path instead.";
 
+    private static final String LIBRARY_READ_ONLY_MESSAGE = "Fovus storage library/ is read-only";
+
     final Map<String, FovusFileSystem> fileSystems = new HashMap<>();
 
     /** Direct mode only: set once storage credentials exist, and shared by every area. */
@@ -154,11 +156,12 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
      * Every writable area (pipelines, files) takes a source from any file system: {@link S3Storage#upload}
      * streams a remote one (https://, s3://) and publishes it only once it was read in full. Nextflow's own
      * fallback copies through {@code newOutputStream}, which would publish whatever was read before a failure.
-     * Jobs is read-only.
+     * Jobs and library are read-only.
      */
     @Override
     public boolean canUpload(Path source, Path target) {
-        return target instanceof FovusPath && !FovusPath.JOBS.equals(((FovusPath) target).getFileType());
+        return target instanceof FovusPath && !FovusPath.JOBS.equals(((FovusPath) target).getFileType())
+                && !isLibrary(target);
     }
 
     @Override
@@ -173,6 +176,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
 
     @Override
     public void upload(Path localFile, Path remoteDestination, CopyOption... options) throws IOException {
+        refuseLibraryWrite(remoteDestination);
         storage().upload(localFile, fovus(remoteDestination), options);
     }
 
@@ -183,6 +187,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
 
     @Override
     public OutputStream newOutputStream(Path path, OpenOption... options) throws IOException {
+        refuseLibraryWrite(path);
         return storage().newOutputStream(fovus(path), options);
     }
 
@@ -190,6 +195,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     public SeekableByteChannel newByteChannel(Path path,
                                               Set<? extends OpenOption> options, FileAttribute<?>... attrs)
             throws IOException {
+        if (options.contains(StandardOpenOption.WRITE) || options.contains(StandardOpenOption.APPEND)) {
+            refuseLibraryWrite(path);
+        }
         return storage().newByteChannel(fovus(path), options);
     }
 
@@ -198,11 +206,13 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             throws IOException {
         // An area root, such as the direct-mode work directory, already exists, before any credentials do
         if (fovus(dir).isAreaRoot()) return;
+        refuseLibraryWrite(dir);
         storage().createDirectory(fovus(dir));
     }
 
     @Override
     public void delete(Path path) throws IOException {
+        refuseLibraryWrite(path);
         storage().delete(fovus(path));
     }
 
@@ -213,12 +223,15 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     @Override
     public void copy(Path source, Path target, CopyOption... options)
             throws IOException {
+        refuseLibraryWrite(target);
         storage().copy(fovus(source), fovus(target), options);
     }
 
 
     @Override
     public void move(Path source, Path target, CopyOption... options) throws IOException {
+        refuseLibraryWrite(source);
+        refuseLibraryWrite(target);
         storage().move(fovus(source), fovus(target), options);
     }
 
@@ -243,6 +256,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         FovusPath fovusPath = fovus(path);
         Preconditions.checkArgument(fovusPath.isAbsolute(),
                 "path must be absolute: %s", fovusPath);
+        if (isLibrary(fovusPath) && Arrays.asList(modes).contains(AccessMode.WRITE)) {
+            refuseLibraryWrite(fovusPath);
+        }
         // The whole area is read-only, its root included
         if (FovusPath.JOBS.equals(fovusPath.getFileType()) && Arrays.asList(modes).contains(AccessMode.WRITE)) {
             throw new AccessDeniedException(S3Storage.uriOf(fovusPath), null, FovusS3Client.JOBS_READ_ONLY);
@@ -315,6 +331,16 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             return storage().exists(fovusPath);
         } catch (IOException e) {
             return false;
+        }
+    }
+
+    private static boolean isLibrary(Path path) {
+        return path instanceof FovusPath && FovusPath.LIBRARY.equals(((FovusPath) path).getFileType());
+    }
+
+    private static void refuseLibraryWrite(Path path) throws AccessDeniedException {
+        if (isLibrary(path)) {
+            throw new AccessDeniedException(S3Storage.uriOf(fovus(path)), null, LIBRARY_READ_ONLY_MESSAGE);
         }
     }
 
