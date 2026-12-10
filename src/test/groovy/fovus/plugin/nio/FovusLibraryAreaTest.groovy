@@ -253,14 +253,24 @@ class FovusLibraryAreaTest extends Specification {
         'checkAccess READ'  | { Path inLibrary, Path onDisk -> inLibrary.fileSystem.provider().checkAccess(inLibrary, AccessMode.READ) }
     }
 
-    def 'exists without the mount should throw with the mount path rather than report a missing file'() {
+    @Unroll
+    def 'exists without the mount should throw with the mount path rather than report a missing file: #route'() {
+        given:
+        def library = fovus('library/shared/ref.fa')
+
         when:
-        Files.exists(fovus('library/shared/ref.fa'))
+        check.call(library)
 
         then:
         def e = thrown(IllegalStateException)
         e.message.contains(provider.libraryMount.root.toString())
         e.message.contains(MOUNT_MESSAGE)
+
+        where:
+        route                                                     | check
+        'Files.exists'                                            | { Path inLibrary -> Files.exists(inLibrary) }
+        'provider exists, as Files.exists on JDK 20+'             | { Path inLibrary -> inLibrary.fileSystem.provider().exists(inLibrary) }
+        'checkAccess with no mode, as Files.exists on JDK 17-19'  | { Path inLibrary -> inLibrary.fileSystem.provider().checkAccess(inLibrary) }
     }
 
     def 'creating the library area root should do nothing, as for jobs'() {

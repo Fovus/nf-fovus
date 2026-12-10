@@ -279,6 +279,10 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             throw new AccessDeniedException(S3Storage.uriOf(fovusPath), null, FovusS3Client.JOBS_READ_ONLY);
         }
         if (!fovusPath.isAreaRoot()) {
+            // On JDK 17-19 Files.exists calls here with no mode and reads any IOException as a missing file
+            if (isLibrary(fovusPath) && modes.length == 0) {
+                requireLibraryMount();
+            }
             // throws NoSuchFileException when the path does not exist
             readAttributesOf(fovusPath);
         }
@@ -347,12 +351,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             return true;
         }
         if (isLibrary(fovusPath)) {
-            try {
-                return Files.exists(mountedLibraryPath(fovusPath));
-            } catch (IOException e) {
-                // Without the mount, as without the S3 client below: the reason, rather than a missing file
-                throw new IllegalStateException(e.getMessage(), e);
-            }
+            requireLibraryMount();
+            return Files.exists(libraryMount.localPathOf(fovusPath));
         }
         // Before the S3 client is attached this throws, with the reason, rather than report a missing file
         try {
@@ -369,6 +369,15 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     private Path mountedLibraryPath(Path path) throws IOException {
         libraryMount.checkMounted();
         return libraryMount.localPathOf(fovus(path));
+    }
+
+    // Without the mount, as without the S3 client: an existence check fails with the reason, not "missing file"
+    private void requireLibraryMount() {
+        try {
+            libraryMount.checkMounted();
+        } catch (IOException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
     }
 
     private static void refuseLibraryWrite(Path path) throws AccessDeniedException {
