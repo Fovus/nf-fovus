@@ -20,6 +20,7 @@ package fovus.plugin.nio;
 import com.google.common.base.Preconditions;
 import fovus.plugin.s3.FovusS3Client;
 import nextflow.extension.FilesEx;
+import nextflow.file.FileHelper;
 import nextflow.file.FileSystemTransferAware;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +63,8 @@ import static java.lang.String.format;
  * Direct mode only: every area ({@code files}, {@code jobs}, {@code pipelines}) is read and written through one
  * {@link S3Storage} with the AWS S3 SDK, once the executor has attached an S3 client to this provider. The client's
  * guard decides what each area allows. Until then, an area root exists and reads as a folder without the client;
- * listing it, or anything else, needs it.
+ * listing it, or anything else, needs it. {@code library} is never written, and is read in place through the Fovus
+ * storage mount ({@link LibraryMount}) with or without the client.
  */
 public class FovusFileSystemProvider extends FileSystemProvider implements FileSystemTransferAware {
 
@@ -75,6 +77,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     private static final String LIBRARY_READ_ONLY_MESSAGE = "Fovus storage library/ is read-only";
 
     final Map<String, FovusFileSystem> fileSystems = new HashMap<>();
+
+    final LibraryMount libraryMount = new LibraryMount();
 
     /** Direct mode only: set once storage credentials exist, and shared by every area. */
     private volatile S3Storage storage;
@@ -171,6 +175,10 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
 
     @Override
     public void download(Path remoteFile, Path localDestination, CopyOption... options) throws IOException {
+        if (isLibrary(remoteFile)) {
+            FileHelper.copyPath(mountedLibraryPath(remoteFile), localDestination, options);
+            return;
+        }
         storage().download(fovus(remoteFile), localDestination, options);
     }
 
@@ -182,6 +190,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
 
     @Override
     public InputStream newInputStream(Path path, OpenOption... options) throws IOException {
+        if (isLibrary(path)) {
+            return Files.newInputStream(mountedLibraryPath(path));
+        }
         return storage().newInputStream(fovus(path));
     }
 
@@ -197,6 +208,10 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             throws IOException {
         if (options.contains(StandardOpenOption.WRITE) || options.contains(StandardOpenOption.APPEND)) {
             refuseLibraryWrite(path);
+        }
+        if (isLibrary(path)) {
+            // Read only: an option such as DELETE_ON_CLOSE must not reach the mounted file
+            return Files.newByteChannel(mountedLibraryPath(path));
         }
         return storage().newByteChannel(fovus(path), options);
     }
@@ -265,7 +280,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         }
         if (!fovusPath.isAreaRoot()) {
             // throws NoSuchFileException when the path does not exist
-            storage().readAttributes(fovusPath);
+            readAttributesOf(fovusPath);
         }
     }
 
@@ -300,6 +315,11 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         if (fovusPath.isAreaRoot()) {
             return new FovusFileAttributes(fovusPath.getFileType() + "/", null, 0, true, false);
         }
+        if (isLibrary(fovusPath)) {
+            final BasicFileAttributes mounted = Files.readAttributes(mountedLibraryPath(fovusPath), BasicFileAttributes.class);
+            final String key = S3Storage.keyOf(fovusPath) + (mounted.isDirectory() ? "/" : "");
+            return new FovusFileAttributes(key, mounted.lastModifiedTime(), mounted.size(), mounted.isDirectory(), mounted.isRegularFile());
+        }
         return storage().readAttributes(fovusPath);
     }
 
@@ -326,6 +346,14 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         if (fovusPath.isAreaRoot()) {
             return true;
         }
+        if (isLibrary(fovusPath)) {
+            try {
+                return Files.exists(mountedLibraryPath(fovusPath));
+            } catch (IOException e) {
+                // Without the mount, as without the S3 client below: the reason, rather than a missing file
+                throw new IllegalStateException(e.getMessage(), e);
+            }
+        }
         // Before the S3 client is attached this throws, with the reason, rather than report a missing file
         try {
             return storage().exists(fovusPath);
@@ -336,6 +364,11 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
 
     private static boolean isLibrary(Path path) {
         return path instanceof FovusPath && FovusPath.LIBRARY.equals(((FovusPath) path).getFileType());
+    }
+
+    private Path mountedLibraryPath(Path path) throws IOException {
+        libraryMount.checkMounted();
+        return libraryMount.localPathOf(fovus(path));
     }
 
     private static void refuseLibraryWrite(Path path) throws AccessDeniedException {

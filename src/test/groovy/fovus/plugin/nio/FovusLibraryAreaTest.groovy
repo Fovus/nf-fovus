@@ -12,13 +12,16 @@ import spock.lang.Unroll
 import java.nio.file.AccessDeniedException
 import java.nio.file.AccessMode
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 
-/** The library/ area of Fovus storage: accepted as a path, and never written. */
+/** The library/ area of Fovus storage: accepted as a path, read through the mount, and never written. */
 class FovusLibraryAreaTest extends Specification {
 
     static final String LIBRARY_READ_ONLY = 'Fovus storage library/ is read-only'
+    static final String MOUNT_MESSAGE = 'read through the Fovus storage mount'
 
     @TempDir
     Path tempDir
@@ -29,6 +32,7 @@ class FovusLibraryAreaTest extends Specification {
 
     def setup() {
         FileHelper.providersMap['fovus'] = provider
+        provider.libraryMount.root = tempDir.resolve('mount/library')
     }
 
     def cleanup() {
@@ -41,6 +45,12 @@ class FovusLibraryAreaTest extends Specification {
 
     private void attachClient() {
         provider.attachS3Client(new FovusS3Client(s3, s3, transfers, 'bucket', 'pipelines/p-1-user/', null))
+    }
+
+    private void mountFile(String key, String content) {
+        def file = provider.libraryMount.root.resolve(key)
+        Files.createDirectories(file.parent)
+        Files.writeString(file, content)
     }
 
     def 'a library path should parse and print as a fovus-storage path'() {
@@ -107,6 +117,150 @@ class FovusLibraryAreaTest extends Specification {
         then:
         def e = thrown(AccessDeniedException)
         e.message.contains(LIBRARY_READ_ONLY)
+    }
+
+    @Unroll
+    def 'a write to library/ should be refused before an S3 client is attached: #operation'() {
+        when:
+        action.call(fovus('library/shared/ref.fa'), fovus('files/data/in.txt'))
+
+        then:
+        def e = thrown(AccessDeniedException)
+        e.message.contains(LIBRARY_READ_ONLY)
+
+        where:
+        operation                  | action
+        'newByteChannel for WRITE' | { Path inLibrary, Path inFiles -> Files.newByteChannel(inLibrary, StandardOpenOption.WRITE) }
+        'delete'                   | { Path inLibrary, Path inFiles -> Files.delete(inLibrary) }
+        'copy target'              | { Path inLibrary, Path inFiles -> Files.copy(inFiles, inLibrary) }
+    }
+
+    @Unroll
+    def 'a library file should be read through the mount with no S3 call, client attached: #clientAttached'() {
+        given:
+        if (clientAttached) attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+        def library = fovus('library/shared/ref.fa')
+
+        when:
+        def exists = Files.exists(library)
+        def regularFile = Files.isRegularFile(library)
+        def size = Files.size(library)
+        def content = Files.readString(library)
+        def streamed = Files.newInputStream(library).withCloseable { it.text }
+        provider.checkAccess(library, AccessMode.READ)
+
+        then:
+        exists
+        regularFile
+        size == 4
+        content == 'ACGT'
+        streamed == 'ACGT'
+        0 * s3._
+        0 * transfers._
+
+        where:
+        clientAttached << [true, false]
+    }
+
+    @Unroll
+    def 'a library folder should read as a folder through the mount, client attached: #clientAttached'() {
+        given:
+        if (clientAttached) attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+
+        when:
+        def directory = Files.isDirectory(fovus('library/shared'))
+
+        then:
+        directory
+        0 * s3._
+        0 * transfers._
+
+        where:
+        clientAttached << [true, false]
+    }
+
+    def 'a library file should download from the mount with no S3 call'() {
+        given:
+        attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+        def local = tempDir.resolve('ref.fa')
+
+        when:
+        provider.download(fovus('library/shared/ref.fa'), local)
+
+        then:
+        Files.readString(local) == 'ACGT'
+        0 * s3._
+        0 * transfers._
+    }
+
+    def 'a library folder should download from the mount with its files'() {
+        given:
+        mountFile('shared/ref.fa', 'ACGT')
+        mountFile('shared/index/ref.fai', 'ref\t4')
+        def local = tempDir.resolve('shared')
+
+        when:
+        provider.download(fovus('library/shared'), local)
+
+        then:
+        Files.readString(local.resolve('ref.fa')) == 'ACGT'
+        Files.readString(local.resolve('index/ref.fai')) == 'ref\t4'
+    }
+
+    @Unroll
+    def 'a key missing under the mount should not exist and have no attributes, client attached: #clientAttached'() {
+        given:
+        if (clientAttached) attachClient()
+        mountFile('shared/ref.fa', 'ACGT')
+        def missing = fovus('library/shared/missing.fa')
+
+        when:
+        def exists = Files.exists(missing)
+        Files.readAttributes(missing, BasicFileAttributes)
+
+        then:
+        !exists
+        thrown(NoSuchFileException)
+        0 * s3._
+        0 * transfers._
+
+        where:
+        clientAttached << [true, false]
+    }
+
+    @Unroll
+    def 'a library read without the mount should fail with the mount path: #operation'() {
+        given:
+        def library = fovus('library/shared/ref.fa')
+
+        when:
+        action.call(library, tempDir.resolve('out.fa'))
+
+        then:
+        def e = thrown(IOException)
+        e.message.contains(provider.libraryMount.root.toString())
+        e.message.contains(MOUNT_MESSAGE)
+
+        where:
+        operation           | action
+        'readAttributes'    | { Path inLibrary, Path onDisk -> Files.readAttributes(inLibrary, BasicFileAttributes) }
+        'newInputStream'    | { Path inLibrary, Path onDisk -> Files.newInputStream(inLibrary) }
+        'newByteChannel'    | { Path inLibrary, Path onDisk -> Files.newByteChannel(inLibrary) }
+        'download'          | { Path inLibrary, Path onDisk -> inLibrary.fileSystem.provider().download(inLibrary, onDisk) }
+        'checkAccess READ'  | { Path inLibrary, Path onDisk -> inLibrary.fileSystem.provider().checkAccess(inLibrary, AccessMode.READ) }
+    }
+
+    def 'exists without the mount should throw with the mount path rather than report a missing file'() {
+        when:
+        Files.exists(fovus('library/shared/ref.fa'))
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message.contains(provider.libraryMount.root.toString())
+        e.message.contains(MOUNT_MESSAGE)
     }
 
     def 'creating the library area root should do nothing, as for jobs'() {
