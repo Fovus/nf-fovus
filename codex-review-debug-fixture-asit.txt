@@ -1,0 +1,3 @@
+Synthetic Codex automatic review trigger test (opened by asit-patel-fovus).
+Stage: PR opened.
+No runtime behavior is changed.
