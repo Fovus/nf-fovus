@@ -32,12 +32,19 @@ class FovusJobClient {
         this.jobConfig = jobConfig
     }
 
-    String createJob(String jobConfigFilePath, String jobDirectory, String pipelineId, List<String> includeList, String jobName = null, isArrayJob = false) {
+    String createJob(String jobConfigFilePath, String jobDirectory, String pipelineId, List<String> includeList,
+                     String jobName = null, isArrayJob = false, String processName = null) {
         def command = [config.getCliPath(), '--silence', '--nextflow', 'job', 'create', jobConfigFilePath, jobDirectory]
 
         if(pipelineId){
             command << "--pipeline-id"
             command << pipelineId
+
+            // The CLI rejects --process without --pipeline-id
+            if (processName) {
+                command << "--process"
+                command << processName
+            }
         }
 
         if (jobName) {
@@ -55,7 +62,7 @@ class FovusJobClient {
             command << config.projectName
         }
 
-        def result = FovusUtil.executeCommand(command, config.cliEnv())
+        def result = runCli(command, config.cliEnv())
 
 
         if (result.exitCode != 0) {

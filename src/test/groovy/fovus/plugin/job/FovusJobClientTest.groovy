@@ -133,4 +133,39 @@ class FovusJobClientTest extends Specification {
         fastqc != star
         fastqcAgain == fastqc
     }
+
+    def 'job create should send the process name when one is given'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createJob('config.json', 'jobs', 'p1', ['ab/'], 'FASTQC_1', false, FASTQC)
+
+        then:
+        final command = client.commands[0]
+        command[command.indexOf('--process') + 1] == FASTQC
+        command.count('--process') == 1
+    }
+
+    def 'job create should not send a process when none is given'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createJob('config.json', 'jobs', 'p1', ['ab/'], 'FASTQC_1', false, null)
+
+        then:
+        !client.commands[0].contains('--process')
+    }
+
+    def 'job create should not send a process without a pipeline ID, which the CLI rejects'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createJob('config.json', 'jobs', null, ['ab/'], 'FASTQC_1', false, FASTQC)
+
+        then:
+        !client.commands[0].contains('--process')
+    }
 }
