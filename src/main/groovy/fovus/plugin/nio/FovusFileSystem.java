@@ -61,7 +61,7 @@ public class FovusFileSystem extends FileSystem {
 
     @Override
     public boolean isReadOnly() {
-        return FovusPath.JOBS.equals(fileType);
+        return FovusPath.JOBS.equals(fileType) || FovusPath.LIBRARY.equals(fileType);
     }
 
     @Override
