@@ -43,6 +43,8 @@ public class FovusPath implements Path {
 
     public static final String JOBS = "jobs";
 
+    public static final String LIBRARY = "library";
+
     /**
      * Parts without fovus-storage prefix and fileType name.
      */
@@ -65,7 +67,7 @@ public class FovusPath implements Path {
     /**
      * Get the file type of this Fovus Path
      *
-     * @return files, jobs or pipelines: the storage area.
+     * @return files, jobs, pipelines or library: the storage area.
      */
     public String getFileType() {
         return fileType;
@@ -105,9 +107,9 @@ public class FovusPath implements Path {
         if (first.startsWith(PATH_SEPARATOR)) { // absolute path
             Preconditions.checkArgument(parts.size() >= 3 &&
                             parts.get(1).equals("fovus-storage") &&
-                            (parts.get(2).equals("jobs") || parts.get(2).equals("files") || parts.get(2).equals("shared")
+                            (parts.get(2).equals("jobs") || parts.get(2).equals(LIBRARY) || parts.get(2).equals("files") || parts.get(2).equals("shared")
                                     || parts.get(2).equals(PIPELINES)),
-                    "Invalid Fovus file path. Path must start with fovus-storage prefix and followed by 'files', 'jobs', 'pipelines' or 'shared'");
+                    "Invalid Fovus file path. Path must start with fovus-storage prefix and followed by 'files', 'jobs', 'pipelines', 'library' or 'shared'");
 
             fileType = parts.get(2);
             if (fileType.equals("shared")) {
