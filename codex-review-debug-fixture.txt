@@ -1,0 +1,4 @@
+Synthetic Codex automatic review trigger test.
+Stage: PR opened.
+No runtime behavior is changed.
+Stage: follow-up push.
