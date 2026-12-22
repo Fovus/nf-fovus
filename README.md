@@ -120,7 +120,8 @@ Once, before the first job starts, the plugin sends resource configurations to
 first job. There is one configuration for each distinct `ext` among the processes that the workflow
 uses and that run on the `fovus` executor. Processes that are never called, or that run on another
 executor, are not sent. `storageConnectors` travels with those configurations, which is what lets
-an on-demand pcluster be created with the IAM roles its jobs will need.
+an on-demand pcluster be created with the IAM roles its jobs will need. Nothing is sent for a
+`-preview` run, because it submits no jobs.
 
 Each `ext` is read the way the process's first attempt sees it, so `withName` and `withLabel` rules
 apply, and closures that read `params` or `task.attempt` (which is 1) are resolved. A value that

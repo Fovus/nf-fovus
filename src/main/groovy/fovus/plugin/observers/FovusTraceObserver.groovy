@@ -107,9 +107,13 @@ class FovusTraceObserver implements TraceObserverV2 {
         hasFlowError = false
         lastFlowErrorEvent = null
         final pipeline = pipelineClient.getPipeline()
-        sendPreConfigOnce(pipeline)
-        pipelineClient.updatePipelineStatus(fovusConfig, pipeline, FovusPipelineStatus.RUNNING,
-                                            session?.getCommandLine())
+        try {
+            // A cached re-run reuses a finished pipeline, and Fovus creates no cluster for one until it is RUNNING.
+            pipelineClient.updatePipelineStatus(fovusConfig, pipeline, FovusPipelineStatus.RUNNING,
+                                                session?.getCommandLine())
+        } finally {
+            sendPreConfigOnce(pipeline)
+        }
     }
 
     /**
@@ -118,6 +122,10 @@ class FovusTraceObserver implements TraceObserverV2 {
      * sent once because each call re-triggers the backend's pre-configuration.
      */
     private void sendPreConfigOnce(FovusPipeline pipeline) {
+        if (session?.isPreview()) {
+            log.info "[FOVUS] Preview mode: skipping resource pre-configuration because no jobs will run"
+            return
+        }
         if (!isPreConfigSent.compareAndSet(false, true)) return
 
         try {
