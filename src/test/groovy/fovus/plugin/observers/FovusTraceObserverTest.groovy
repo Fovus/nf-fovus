@@ -285,7 +285,7 @@ class FovusTraceObserverTest extends Specification {
         }
     }
 
-    def 'onFlowBegin should pre-configure only the Fovus processes once, before setting RUNNING'() {
+    def 'onFlowBegin should pre-configure only the Fovus processes once, after setting RUNNING'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
         def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
@@ -297,11 +297,42 @@ class FovusTraceObserverTest extends Specification {
 
         then:
         1 * pipelineClient.getPipeline() >> TEST_PIPELINE
-        1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE,
-                [new ResourceConfiguration(benchmarkingProfileName: 'A')], _)
+        1 * pipelineClient.updatePipelineStatus(TEST_CONFIG, TEST_PIPELINE, FovusPipelineStatus.RUNNING, _)
 
         then:
+        1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE,
+                [new ResourceConfiguration(benchmarkingProfileName: 'A')], _)
+    }
+
+    def 'onFlowBegin should set RUNNING but not pre-configure in preview mode'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        def session = Mock(Session) { isPreview() >> true }
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient)
+        observer.onProcessCreate(fovusProcess('alignReads', [benchmarkingProfileName: 'A']))
+
+        when:
+        observer.onFlowBegin()
+
+        then:
+        1 * pipelineClient.getPipeline() >> TEST_PIPELINE
         1 * pipelineClient.updatePipelineStatus(TEST_CONFIG, TEST_PIPELINE, FovusPipelineStatus.RUNNING, _)
+        0 * pipelineClient.preConfigResources(*_)
+    }
+
+    def 'onFlowBegin should still pre-configure when setting RUNNING fails'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+
+        when:
+        observer.onFlowBegin()
+
+        then:
+        thrown(IllegalStateException)
+        1 * pipelineClient.getPipeline() >> TEST_PIPELINE
+        1 * pipelineClient.updatePipelineStatus(*_) >> { throw new IllegalStateException('cli down') }
+        1 * pipelineClient.preConfigResources(*_)
     }
 
     def 'onFlowBegin should send equal configurations once'() {
