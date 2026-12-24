@@ -1,7 +1,14 @@
 package fovus.plugin
 
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import fovus.plugin.pipeline.FovusPipeline
 import fovus.plugin.pipeline.FovusPipelineClient
+import fovus.plugin.pipeline.FovusPipelineStatus
 import fovus.plugin.util.FovusEnvironment
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -10,16 +17,33 @@ import java.nio.file.Path
 class FovusPipelineCacheTest extends Specification {
 
     private static final FovusConfig TEST_CONFIG = new FovusConfig([pipelineName: 'test-pipeline'])
+    private static final FovusConfig STAR_CONFIG = new FovusConfig([pipelineName: 'test-pipeline', benchmark: 'star'])
     private static final String RUN_COMMAND = 'nextflow run hello -plugins nf-fovus'
 
     @TempDir
     Path tempDir
 
+    private ListAppender<ILoggingEvent> log
+    private Logger logger
+    private Level levelBefore
+
     def setup() {
         FovusCliVersion.resetForTest()
+        FovusPipelineCache.resetForTest()
+        logger = LoggerFactory.getLogger(FovusPipelineCache.name) as Logger
+        levelBefore = logger.level
+        logger.level = Level.INFO
+        log = new ListAppender<ILoggingEvent>()
+        log.start()
+        logger.addAppender(log)
         // The cache resolves against the working directory, which the `test` task points at a
         // scratch dir. Clear it so each spec starts without a cached pipeline.
         new File('.fovus/pipeline_cache.json').delete()
+    }
+
+    def cleanup() {
+        logger.detachAppender(log)
+        logger.level = levelBefore
     }
 
     def cleanupSpec() {
@@ -100,5 +124,154 @@ class FovusPipelineCacheTest extends Specification {
         thrown(RuntimeException)
         0 * pipelineClient.setPipeline(_, _)
         0 * pipelineClient.createPipeline(_, _, _)
+    }
+
+    def 'benchmarkToApply should return #expected for a pipeline with name #benchmarkName and reference #benchmarkReference when fovus.benchmark is #configured'() {
+        given:
+        def pipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED, benchmarkName,
+                                         benchmarkReference)
+
+        expect:
+        FovusPipelineCache.benchmarkToApply(pipeline, configured) == expected
+
+        where:
+        benchmarkName | benchmarkReference   | configured           || expected
+        null          | null                 | null                 || null
+        null          | 'default/nextflow'   | null                 || null
+        'rnaseq'      | null                 | null                 || 'default/nextflow'
+        null          | null                 | 'rnaseq'             || 'rnaseq'
+        'RNAseq'      | null                 | 'rnaseq'             || null
+        ' rnaseq '    | null                 | 'rnaseq'             || null
+        'RNAseq'      | '@workspace/rnaseq'  | 'rnaseq'             || null
+        null          | '@workspace/rnaseq'  | '@WORKSPACE/rnaseq'  || null
+        'RNAseq'      | '@workspace/rnaseq'  | '@WORKSPACE/rnaseq'  || null
+        null          | '@workspace/rnaseq'  | 'rnaseq'             || 'rnaseq'
+        'rnaseq'      | null                 | 'star'               || 'star'
+        'RNAseq'      | null                 | '@WORKSPACE/rnaseq'  || '@WORKSPACE/rnaseq'
+    }
+
+    def 'getOrCreatePipelineId should update a reused pipeline whose benchmark changed once, before returning, and not again on a second call'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        def oldBenchmarkPipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED,
+                                                     'rnaseq', '@workspace/rnaseq')
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        def firstPipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline',
+                                                                       RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-cached') >> oldBenchmarkPipeline
+
+        then:
+        1 * pipelineClient.updatePipelineBenchmark(STAR_CONFIG, 'p-cached', 'star')
+
+        then:
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-cached')
+        0 * pipelineClient.createPipeline(_, _, _)
+        firstPipelineId == 'p-cached'
+        def changeLines = log.list.findAll { it.level == Level.INFO }*.formattedMessage
+        changeLines == ['[FOVUS] Pipeline test-pipeline: benchmark changed from @workspace/rnaseq to star']
+
+        when:
+        def secondPipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline',
+                                                                        RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-cached') >> oldBenchmarkPipeline
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-cached')
+        secondPipelineId == 'p-cached'
+        log.list.findAll { it.level == Level.INFO }.size() == 1
+    }
+
+    def 'getOrCreatePipelineId should stop when the benchmark update fails, naming the pipeline, both benchmarks, the CLI message and the ways out, and again on a second call'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        def oldBenchmarkPipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED,
+                                                     'rnaseq', '@workspace/rnaseq')
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-cached') >> oldBenchmarkPipeline
+        1 * pipelineClient.updatePipelineBenchmark(STAR_CONFIG, 'p-cached', 'star') >> {
+            throw new RuntimeException('Failed to update Fovus pipeline benchmark: Benchmark star was not found')
+        }
+        0 * pipelineClient.setPipeline(_, _)
+        0 * pipelineClient.createPipeline(_, _, _)
+        def first = thrown(RuntimeException)
+        first.message == '[FOVUS] Cannot change the benchmark of pipeline test-pipeline (p-cached) from ' +
+                '@workspace/rnaseq to star: Failed to update Fovus pipeline benchmark: Benchmark star was not found. ' +
+                'To run anyway, set fovus.pipelineName to a new name, or set fovus.benchmark to @workspace/rnaseq.'
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-cached') >> oldBenchmarkPipeline
+        1 * pipelineClient.updatePipelineBenchmark(STAR_CONFIG, 'p-cached', 'star') >> {
+            throw new RuntimeException('Failed to update Fovus pipeline benchmark: Benchmark star was not found')
+        }
+        0 * pipelineClient.setPipeline(_, _)
+        def second = thrown(RuntimeException)
+        second.message == first.message
+    }
+
+    def 'getOrCreatePipelineId should tell the user to remove fovus.benchmark when the update of a pipeline with no benchmark fails'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        def noBenchmarkPipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED, null,
+                                                    null)
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-cached') >> noBenchmarkPipeline
+        1 * pipelineClient.updatePipelineBenchmark(STAR_CONFIG, 'p-cached', 'star') >> {
+            throw new RuntimeException('Failed to update Fovus pipeline benchmark: Benchmark star was not found')
+        }
+        0 * pipelineClient.setPipeline(_, _)
+        def failure = thrown(RuntimeException)
+        failure.message == '[FOVUS] Cannot change the benchmark of pipeline test-pipeline (p-cached) from ' +
+                'none to star: Failed to update Fovus pipeline benchmark: Benchmark star was not found. ' +
+                'To run anyway, set fovus.pipelineName to a new name, or remove fovus.benchmark.'
+    }
+
+    def 'getOrCreatePipelineId should not update the benchmark of the pipeline a hosted run is given'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        GroovySpy(FovusEnvironment, global: true)
+        FovusEnvironment.isHostedMode() >> true
+        FovusEnvironment.getPipelineId() >> 'p-hosted'
+
+        when:
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline',
+                                                                  RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
+        0 * pipelineClient.getPipeline(_, _)
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        pipelineId == 'p-hosted'
+    }
+
+    def 'getOrCreatePipelineId should not update the benchmark of a newly created pipeline'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+
+        when:
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline',
+                                                                  RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.createPipeline(STAR_CONFIG, 'test-pipeline', RUN_COMMAND) >> 'p-new'
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        pipelineId == 'p-new'
     }
 }
