@@ -562,6 +562,11 @@ class FovusTraceObserverTest extends Specification {
         warnings.list.isEmpty()
     }
 
+    def 'parseExtensionObject should use the profile name when benchmark is blank'() {
+        expect:
+        FovusTraceObserver.parseExtensionObject([benchmark: '  ', benchmarkingProfileName: 'Default CPU'], 'p').benchmarkingProfileName == 'Default CPU'
+    }
+
     def 'onFlowBegin should keep going when the pre-configuration fails'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
