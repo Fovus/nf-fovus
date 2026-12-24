@@ -10,6 +10,7 @@ import java.util.regex.Pattern
 @MapConstructor
 @EqualsAndHashCode
 class ResourceConfiguration {
+    String processName
     String benchmarkingProfileName
     String timeToCostPriorityRatio
     Number minvCpu
