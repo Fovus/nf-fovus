@@ -366,4 +366,80 @@ class FovusJobConfigTest extends Specification {
         expect:
         payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'explicit'
     }
+
+    def 'the benchmark of the job config example the Fovus CLI ships should become the job benchmark'() {
+        given: 'fovus_provided_configs/FOVUS_example_job_config_containerized.json of Fovus CLI 2.0.74, the shape the CLI export of a default config has'
+        // Without its "keywordSearchInput": [], a list form this plugin's mapping does not read yet.
+        final jobConfigFile = workDir.resolve('FOVUS_example_job_config_containerized.json')
+        jobConfigFile.text = '''{
+  "scheduledAt": "2022-03-31T15:00:00-07:00",
+  "benchmark": "default/cpu",
+  "environment": {
+    "containerized": {
+      "container": "Apptainer",
+      "version": "1.3.4",
+      "imagePath": "shub://GodloveD/lolcow",
+      "registryUsername": "",
+      "registryPassword": ""
+    }
+  },
+  "constraints": {
+    "jobConstraints": {
+      "computingDevice": "cpu",
+      "supportedCpuArchitectures": [
+        "x86-64",
+        "arm-64"
+      ],
+      "isHybridStrategyAllowed": false,
+      "isMultiRegionScalingAllowed": true,
+      "isMemoryAutoRetryEnabled": false,
+      "isMemoryCheckpointingEnabled": false,
+      "enableHyperthreading": false,
+      "allowPreemptible": false,
+      "isResumableWorkload": false,
+      "isSubjectToLicenseAvailability": false,
+      "isComputeNodeReuseEnabled": false
+    },
+    "taskConstraints": {
+      "minvCpu": 1,
+      "maxvCpu": 192,
+      "minvCpuMemGiB": 1,
+      "minGpu": 0,
+      "maxGpu": 0,
+      "minGpuMemGiB": 0,
+      "storageGiB": 1,
+      "walltimeHours": 1,
+      "isSingleThreadedTask": false,
+      "scalableParallelism": false,
+      "parallelismOptimization": false
+    }
+  },
+  "objective": {
+    "timeToCostPriorityRatio": "0.9/0.1"
+  },
+  "workload": {
+    "parallelismConfigFiles": [
+      "config*/*.adm",
+      "input/*.config"
+    ],
+    "runCommand": "Apptainer exec --bind $PWD:/container_workspace --home /container_workspace --nv [user_options]  [user_cmd_to_run]",
+    "outputFileOption": "include",
+    "outputFileList": [
+      "*"
+    ]
+  },
+  "isPostProcessingIncluded": true,
+  "postProcessingInfo": {
+    "postProcessingRunCommand": "./post.sh",
+    "postProcessingStorageGiB": 1,
+    "postProcessingTaskName": "Post Processing",
+    "postProcessingWalltimeHours": 1
+  },
+  "storageConnectors": []
+}'''
+        final task = taskWith([ext: [jobConfigFile: jobConfigFile.toString()]])
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'default/cpu'
+    }
 }
