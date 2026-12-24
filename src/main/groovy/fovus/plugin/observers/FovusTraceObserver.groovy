@@ -41,6 +41,8 @@ class FovusTraceObserver implements TraceObserverV2 {
     private final AtomicBoolean isCompletionReported = new AtomicBoolean(false)
     private final AtomicBoolean isPreConfigSent = new AtomicBoolean(false)
     private final Map<String, ResourceConfiguration> resourceConfigurations = new ConcurrentHashMap<>()
+    @PackageScope
+    final Set<String> unresolvedBenchmarkProcesses = ConcurrentHashMap.newKeySet()
 
     FovusTraceObserver(Session session) {
         this(
@@ -93,9 +95,15 @@ class FovusTraceObserver implements TraceObserverV2 {
         try {
             if (!(process.getExecutor() instanceof FovusExecutor)) return
 
-            final configuration = parseExtensionObject(resolveFirstAttemptExt(process), process.getName())
-            if (configuration) {
-                resourceConfigurations.put(process.getName(), configuration)
+            final leftOutKeys = new HashSet<String>()
+            final ext = resolveFirstAttemptExt(process, leftOutKeys)
+            final configuration = parseExtensionObject(ext, process.getName())
+            resourceConfigurations.put(process.getName(), configuration)
+
+            final isBenchmarkNotText = configuration.benchmarkingProfileName == null &&
+                    (ext.get('benchmark') != null || ext.get('benchmarkingProfileName') != null)
+            if (isBenchmarkNotText || leftOutKeys.any { it in BENCHMARK_EXT_KEYS }) {
+                unresolvedBenchmarkProcesses.add(process.getName())
             }
         } catch (Exception e) {
             log.warn "[FOVUS] Cannot read the resource configuration of process ${process?.getName()}: ${e.message}"
@@ -165,10 +173,14 @@ class FovusTraceObserver implements TraceObserverV2 {
      * throws, or whose value is not resolved (for instance it needs a task's input), is left out so
      * the job resolves it at submission. Only the keys pre-configuration reads are evaluated.
      *
+     * An unresolved {@code benchmark} also drops {@code benchmarkingProfileName}, so the profile name
+     * the user replaced is never used in its place.
+     *
+     * @param leftOutKeys receives the keys that were left out
      * @return the resolved keys, empty when the process sets no ext
      */
     @PackageScope
-    static Map<String, Object> resolveFirstAttemptExt(TaskProcessor process) {
+    static Map<String, Object> resolveFirstAttemptExt(TaskProcessor process, Set<String> leftOutKeys = new HashSet<String>()) {
         final Map<String, Object> lazyExt = process.createTaskPreview().getConfig().get('ext') as Map<String, Object>
         final resolvedExt = new LinkedHashMap<String, Object>()
         for (final String key : lazyExt.keySet().findAll { it in PRE_CONFIGURATION_EXT_KEYS }) {
@@ -177,11 +189,16 @@ class FovusTraceObserver implements TraceObserverV2 {
                 if (ResourceConfiguration.isResolvedValue(value)) {
                     resolvedExt.put(key, value)
                 } else {
+                    leftOutKeys.add(key)
                     logLeftOut(key, process.getName(), "its value is not resolved")
                 }
             } catch (Exception e) {
+                leftOutKeys.add(key)
                 logLeftOut(key, process.getName(), e.message)
             }
+        }
+        if ('benchmark' in leftOutKeys) {
+            resolvedExt.remove('benchmarkingProfileName')
         }
         return resolvedExt
     }
@@ -191,9 +208,11 @@ class FovusTraceObserver implements TraceObserverV2 {
                  "${reason}; the job resolves it at submission"
     }
 
+    private static final Set<String> BENCHMARK_EXT_KEYS = ['benchmark', 'benchmarkingProfileName'] as Set<String>
+
     // Every ext key parseExtensionObject reads; a key missing here is never evaluated for pre-configuration.
     private static final Set<String> PRE_CONFIGURATION_EXT_KEYS = [
-            'benchmarkingProfileName', 'jobConfigFile', 'allowPreemptible', 'computingDevice',
+            'benchmark', 'benchmarkingProfileName', 'jobConfigFile', 'allowPreemptible', 'computingDevice',
             'enableHyperthreading', 'maxvCpu', 'maxGpu', 'minGpu', 'minGpuMemGiB', 'minvCpu', 'minvCpuMemGiB',
             'supportedCpuArchitectures', 'timeToCostPriorityRatio', 'isResumableWorkload',
             'isHybridStrategyAllowed', 'isMultiRegionScalingAllowed', 'walltimeHours', 'storageGiB',
@@ -201,21 +220,22 @@ class FovusTraceObserver implements TraceObserverV2 {
 
     /**
      * @param processName the process the ext belongs to, named in warnings
-     * @return the configuration, or null when {@code ext} has no resolved benchmarking profile name
+     * @param ext the resolved ext; null is read as an empty ext
+     * @return the configuration of the process, without a benchmarking profile name when the ext has
+     *         none that is resolved text
      */
     static ResourceConfiguration parseExtensionObject(Map ext, String processName) {
-        if (!(ext instanceof Map)) return
+        ext = ext ?: [:]
 
-        final benchmarkingProfileName = ext.get("benchmarkingProfileName")
-        if (!benchmarkingProfileName) return
-        if (!(benchmarkingProfileName instanceof CharSequence) ||
-                !ResourceConfiguration.isResolvedValue(benchmarkingProfileName)) {
-            log.warn "[FOVUS] Skipping the pre-configuration of process ${processName}: " +
-                     "ext.benchmarkingProfileName is not resolved text"
-            return
+        def resourceConfig = new ResourceConfiguration(processName: processName)
+        final benchmarkKey = ext.get("benchmark") != null ? "benchmark" : "benchmarkingProfileName"
+        final benchmarkName = ext.get(benchmarkKey)
+        if (benchmarkName instanceof CharSequence && ResourceConfiguration.isResolvedValue(benchmarkName)) {
+            resourceConfig.benchmarkingProfileName = benchmarkName.toString()
+        } else if (benchmarkName != null) {
+            log.warn "[FOVUS] Leaving ext.${benchmarkKey} of process ${processName} out of the pre-configuration: " +
+                     "it is not resolved text"
         }
-
-        def resourceConfig = new ResourceConfiguration(benchmarkingProfileName: benchmarkingProfileName.toString())
         // A JSON job config file is one of the sources a job takes its connectors from, so the
         // payload has to carry those as well; an `ext.storageConnectors` entry below still
         // overrides them, exactly as it does for the job itself.
