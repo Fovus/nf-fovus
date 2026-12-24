@@ -18,6 +18,15 @@ sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin need
 2.0.77 or later, and it stops the run with the upgrade command `pip install --upgrade fovus` on an
 older one.
 
+A rerun that reuses a pipeline already on Fovus, with a `benchmark` that differs from the pipeline's
+current benchmark, updates the pipeline's benchmark before its first job starts. Unset means
+`default/nextflow`. The rerun keeps its work folder and its `-resume` cache: tasks already cached keep
+their old results, and only the tasks that run again use the new benchmark. If the update fails, the
+run stops before any job is sent. To go on, either set `fovus.pipelineName` to a new name, which
+creates a new pipeline, or set `fovus.benchmark` to the old benchmark. Two runs that use the same
+pipeline name at the same time share that pipeline, so one of them can switch the benchmark the other
+is using.
+
 Fovus picks each process's benchmark in this order: the process's `ext.benchmark`, then the process
 map entry for the process's name, then the baseline, and `default/cpu` for a pipeline with no
 benchmark. `ext.benchmark` used to be called `ext.benchmarkingProfileName`, which still works; when
