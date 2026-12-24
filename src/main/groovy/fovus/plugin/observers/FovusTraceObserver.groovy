@@ -97,12 +97,10 @@ class FovusTraceObserver implements TraceObserverV2 {
 
             final leftOutKeys = new HashSet<String>()
             final ext = resolveFirstAttemptExt(process, leftOutKeys)
-            final configuration = parseExtensionObject(ext, process.getName())
+            final configuration = parseExtensionObject(ext, process.getName(), leftOutKeys)
             resourceConfigurations.put(process.getName(), configuration)
 
-            final isBenchmarkNotText = configuration.benchmarkingProfileName == null &&
-                    (ext.get('benchmark') != null || ext.get('benchmarkingProfileName') != null)
-            if (isBenchmarkNotText || leftOutKeys.any { it in BENCHMARK_EXT_KEYS }) {
+            if (benchmarkKeyOf(ext, leftOutKeys) in leftOutKeys) {
                 unresolvedBenchmarkProcesses.add(process.getName())
             }
         } catch (Exception e) {
@@ -129,6 +127,7 @@ class FovusTraceObserver implements TraceObserverV2 {
         if (!isPreConfigSent.compareAndSet(false, true)) return
 
         try {
+            warnIfOneBenchmarkForAll()
             final nextflowConfig = FovusUtil.readNextflowConfig(session?.getConfigFiles())
             pipelineClient.preConfigResources(fovusConfig, pipeline,
                                               new ArrayList<>(new LinkedHashSet<>(resourceConfigurations.values())),
@@ -136,6 +135,27 @@ class FovusTraceObserver implements TraceObserverV2 {
         } catch (Exception e) {
             log.warn "[FOVUS] Cannot configure pipeline resources: ${e.message}"
         }
+    }
+
+    private void warnIfOneBenchmarkForAll() {
+        final pipelineBenchmark = fovusConfig.getBenchmark()
+        if (pipelineBenchmark == null) return
+        final normalizedPipelineBenchmark = normalizeBenchmarkName(pipelineBenchmark)
+        if (normalizedPipelineBenchmark in DEFAULT_BENCHMARK_NAMES) return
+
+        final countedBenchmarkNames = resourceConfigurations
+                .findAll { name, configuration -> !(name in unresolvedBenchmarkProcesses) }
+                .values()
+                .collect { it.benchmarkingProfileName }
+        if (countedBenchmarkNames.isEmpty()) return
+        if (countedBenchmarkNames.every { it != null && normalizeBenchmarkName(it) == normalizedPipelineBenchmark }) {
+            log.warn "[FOVUS] Every process names the benchmark ${pipelineBenchmark}, so it overrides the pipeline " +
+                     "benchmark (`fovus.benchmark`) for every process: the process map and the baseline are not used"
+        }
+    }
+
+    private static String normalizeBenchmarkName(String name) {
+        return name.replaceAll(/\s+/, '').toLowerCase()
     }
 
     @Override
@@ -176,7 +196,7 @@ class FovusTraceObserver implements TraceObserverV2 {
      * An unresolved {@code benchmark} also drops {@code benchmarkingProfileName}, so the profile name
      * the user replaced is never used in its place.
      *
-     * @param leftOutKeys receives the keys that were left out
+     * @param leftOutKeys filled in with the keys that were left out
      * @return the resolved keys, empty when the process sets no ext
      */
     @PackageScope
@@ -208,7 +228,12 @@ class FovusTraceObserver implements TraceObserverV2 {
                  "${reason}; the job resolves it at submission"
     }
 
-    private static final Set<String> BENCHMARK_EXT_KEYS = ['benchmark', 'benchmarkingProfileName'] as Set<String>
+    private static final Set<String> DEFAULT_BENCHMARK_NAMES = ['default', 'defaultcpu', 'defaultgpu'] as Set<String>
+
+    // The key whose value names the benchmark: ext.benchmark wins, also when it was left out.
+    private static String benchmarkKeyOf(Map ext, Set<String> leftOutKeys) {
+        return ext.get('benchmark') != null || 'benchmark' in leftOutKeys ? 'benchmark' : 'benchmarkingProfileName'
+    }
 
     // Every ext key parseExtensionObject reads; a key missing here is never evaluated for pre-configuration.
     private static final Set<String> PRE_CONFIGURATION_EXT_KEYS = [
@@ -221,18 +246,23 @@ class FovusTraceObserver implements TraceObserverV2 {
     /**
      * @param processName the process the ext belongs to, named in warnings
      * @param ext the resolved ext; null is read as an empty ext
+     * @param leftOutKeys the keys left out when the ext was resolved; the benchmark key is added when its
+     *        value is not resolved text
      * @return the configuration of the process, without a benchmarking profile name when the ext has
      *         none that is resolved text
      */
-    static ResourceConfiguration parseExtensionObject(Map ext, String processName) {
+    static ResourceConfiguration parseExtensionObject(Map ext, String processName,
+                                                      Set<String> leftOutKeys = new HashSet<String>()) {
         ext = ext ?: [:]
 
         def resourceConfig = new ResourceConfiguration(processName: processName)
-        final benchmarkKey = ext.get("benchmark") != null ? "benchmark" : "benchmarkingProfileName"
+        final benchmarkKey = benchmarkKeyOf(ext, leftOutKeys)
         final benchmarkName = ext.get(benchmarkKey)
-        if (benchmarkName instanceof CharSequence && ResourceConfiguration.isResolvedValue(benchmarkName)) {
+        final isBlankName = benchmarkName instanceof CharSequence && benchmarkName.toString().isBlank()
+        if (benchmarkName instanceof CharSequence && !isBlankName && ResourceConfiguration.isResolvedValue(benchmarkName)) {
             resourceConfig.benchmarkingProfileName = benchmarkName.toString()
-        } else if (benchmarkName != null) {
+        } else if (benchmarkName != null && !isBlankName) {
+            leftOutKeys.add(benchmarkKey)
             log.warn "[FOVUS] Leaving ext.${benchmarkKey} of process ${processName} out of the pre-configuration: " +
                      "it is not resolved text"
         }
