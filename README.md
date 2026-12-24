@@ -18,6 +18,15 @@ sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin need
 2.0.77 or later, and it stops the run with the upgrade command `pip install --upgrade fovus` on an
 older one.
 
+Fovus picks each process's benchmark in this order: the process's `ext.benchmark`, then the process
+map entry for the process's name, then the baseline, and `default/cpu` for a pipeline with no
+benchmark. `ext.benchmark` used to be called `ext.benchmarkingProfileName`, which still works; when
+both are set, `ext.benchmark` wins.
+
+A top-level `process { ext.benchmark = ... }` applies to every process. It bypasses the pipeline
+benchmark for all of them, so neither the process map nor the baseline is used. The plugin logs a
+warning when `fovus.benchmark` is set and every process names the same benchmark, unless that benchmark is Default, Default CPU or Default GPU.
+
 ## Automated authentication (`fovus.auth`)
 
 By default the plugin assumes `fovus` is already authenticated on the host, ie a human has already
@@ -123,8 +132,8 @@ every other Fovus job attribute.
 
 Once, before the first job starts, the plugin sends resource configurations to
 `fovus pipeline pre-config-resources`, so Fovus can provision the pipeline's resources ahead of the
-first job. There is one configuration for each distinct `ext` among the processes that the workflow
-uses and that run on the `fovus` executor. Processes that are never called, or that run on another
+first job. There is one configuration for each process that the workflow uses and that runs on the
+`fovus` executor. Processes that are never called, or that run on another
 executor, are not sent. `storageConnectors` travels with those configurations, which is what lets
 an on-demand pcluster be created with the IAM roles its jobs will need.
 
@@ -133,10 +142,8 @@ apply, and closures that read `params` or `task.attempt` (which is 1) are resolv
 needs task inputs, such as `meta`, cannot be resolved up front. It is left out with a warning and
 is still applied when the job is submitted.
 
-A configuration is only sent when its `ext` block also declares a `benchmarkingProfileName` that
-resolves to text. A process that declares `storageConnectors` without one still gets the connectors
-on its job, but it contributes nothing to the pre-configuration step. Per-process connectors
-override the pipeline-wide ones in the payload, and a process that declares none inherits the
+Every Fovus process is sent with its process name, with or without a benchmark. Per-process
+connectors override the pipeline-wide ones in the payload, and a process that declares none inherits the
 pipeline-wide list; setting `ext.storageConnectors = []` on a process clears the pipeline-wide list
 for it, in the payload as well as on the job.
 

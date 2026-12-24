@@ -86,7 +86,8 @@ class FovusTaskHandler extends TaskHandler {
             def firstTask = children.first();
             this.jobConfig = firstTask.getJobConfig();
         } else {
-            this.jobConfig = new FovusJobConfig(this.jobClient, task)
+            this.jobConfig = new FovusJobConfig(this.jobClient, task,
+                    executor.pipelineClient.getPipeline().getPipelineId(), processName())
         }
 
         this.jobClient.setJobConfig(this.jobConfig)

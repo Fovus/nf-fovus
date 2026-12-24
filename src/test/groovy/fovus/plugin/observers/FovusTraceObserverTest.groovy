@@ -1,5 +1,8 @@
 package fovus.plugin.observers
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import fovus.plugin.FovusConfig
 import fovus.plugin.FovusExecutor
 import fovus.plugin.pipeline.FovusPipeline
@@ -11,6 +14,7 @@ import nextflow.executor.Executor
 import nextflow.processor.TaskConfig
 import nextflow.processor.TaskProcessor
 import nextflow.processor.TaskRun
+import org.slf4j.LoggerFactory
 import spock.lang.Specification
 import spock.lang.TempDir
 
@@ -21,6 +25,21 @@ class FovusTraceObserverTest extends Specification {
 
     @TempDir
     Path tempDir
+
+    private ListAppender<ILoggingEvent> warnings
+    private Logger observerLogger
+
+    def setup() {
+        observerLogger = LoggerFactory.getLogger(FovusTraceObserver.name) as Logger
+        warnings = new ListAppender<ILoggingEvent>()
+        warnings.start()
+        observerLogger.addAppender(warnings)
+    }
+
+    def cleanup() {
+        observerLogger.detachAppender(warnings)
+        warnings.stop()
+    }
 
     /** Write a JSON job config file and return its path, as `ext.jobConfigFile` would name it. */
     private String jobConfigFile(String json) {
@@ -92,9 +111,88 @@ class FovusTraceObserverTest extends Specification {
         configuration.allowedRegionList == ['eu-west-1']
     }
 
-    def 'parseExtensionObject should return null when the ext has no benchmarking profile'() {
+    def 'parseExtensionObject should carry the process name and the resources of an ext with no benchmark'() {
+        when:
+        def configuration = FovusTraceObserver.parseExtensionObject([maxvCpu: 64], 'p')
+
+        then:
+        configuration.processName == 'p'
+        configuration.maxvCpu == 64
+        configuration.benchmarkingProfileName == null
+        warnings.list.isEmpty()
+    }
+
+    def 'parseExtensionObject should send only the process name when the process has no ext'() {
         expect:
-        FovusTraceObserver.parseExtensionObject([maxvCpu: 64], 'p') == null
+        FovusTraceObserver.parseExtensionObject(null, 'p') == new ResourceConfiguration(processName: 'p')
+    }
+
+    def 'parseExtensionObject should read ext.benchmark as the benchmarking profile name'() {
+        when:
+        def configuration = FovusTraceObserver.parseExtensionObject([benchmark: 'star-align'], 'p')
+
+        then:
+        configuration.benchmarkingProfileName == 'star-align'
+        configuration.processName == 'p'
+    }
+
+    def 'parseExtensionObject should prefer ext.benchmark over ext.benchmarkingProfileName'() {
+        expect:
+        FovusTraceObserver.parseExtensionObject([benchmark: 'new', benchmarkingProfileName: 'old'], 'p')
+                .benchmarkingProfileName == 'new'
+    }
+
+    def 'resolveFirstAttemptExt should resolve an ext.benchmark closure that reads params'() {
+        given:
+        def process = processWithExt([benchmark: { params.tier == 'tiny' ? 'A' : 'B' }], [tier: 'tiny'])
+
+        expect:
+        FovusTraceObserver.parseExtensionObject(FovusTraceObserver.resolveFirstAttemptExt(process), 'p')
+                .benchmarkingProfileName == 'A'
+    }
+
+    def 'resolveFirstAttemptExt should report the benchmark keys it left out and warn once'() {
+        given:
+        def process = processWithExt([benchmark: { meta.tool }, maxvCpu: 8])
+        def leftOutKeys = [] as Set<String>
+
+        when:
+        def ext = FovusTraceObserver.resolveFirstAttemptExt(process, leftOutKeys)
+
+        then:
+        ext == [maxvCpu: 8]
+        leftOutKeys == ['benchmark'] as Set
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('ext.benchmark')
+        warnings.list[0].formattedMessage.contains('alignReads')
+    }
+
+    def 'resolveFirstAttemptExt should not fall back to ext.benchmarkingProfileName when ext.benchmark is left out'() {
+        given:
+        def process = processWithExt([benchmark: { meta.tool }, benchmarkingProfileName: 'old'])
+
+        when:
+        def configuration = FovusTraceObserver.parseExtensionObject(
+                FovusTraceObserver.resolveFirstAttemptExt(process), 'alignReads')
+
+        then:
+        configuration.benchmarkingProfileName == null
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('ext.benchmark')
+        warnings.list[0].formattedMessage.contains('alignReads')
+    }
+
+    def 'parseExtensionObject should leave out a benchmark that is not text, warn once and not fall back'() {
+        when:
+        def configuration = FovusTraceObserver.parseExtensionObject(
+                [benchmark: 42, benchmarkingProfileName: 'old', maxvCpu: 8], 'alignReads')
+
+        then:
+        configuration.benchmarkingProfileName == null
+        configuration.maxvCpu == 8
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('ext.benchmark')
+        warnings.list[0].formattedMessage.contains('alignReads')
     }
 
     def 'parseExtensionObject should carry the storage connectors of the ext'() {
@@ -251,9 +349,13 @@ class FovusTraceObserverTest extends Specification {
         FovusTraceObserver.resolveFirstAttemptExt(processWithExt([:])) == [:]
     }
 
-    def 'parseExtensionObject should return null when the profile name is not resolved text'() {
+    def 'parseExtensionObject should leave out a profile name that is not resolved text'() {
         expect:
-        FovusTraceObserver.parseExtensionObject([benchmarkingProfileName: profileName], 'alignReads') == null
+        FovusTraceObserver.parseExtensionObject([benchmarkingProfileName: profileName, maxvCpu: 2], 'alignReads')
+                == new ResourceConfiguration(processName: 'alignReads', maxvCpu: 2)
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('benchmarkingProfileName')
+        warnings.list[0].formattedMessage.contains('alignReads')
 
         where:
         profileName << [{ 'A' }, '_nf_config_4553341a$_run_closure6$_closure22$_closure38@6fde6f05', 42]
@@ -298,13 +400,13 @@ class FovusTraceObserverTest extends Specification {
         then:
         1 * pipelineClient.getPipeline() >> TEST_PIPELINE
         1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE,
-                [new ResourceConfiguration(benchmarkingProfileName: 'A')], _)
+                [new ResourceConfiguration(processName: 'alignReads', benchmarkingProfileName: 'A')], _)
 
         then:
         1 * pipelineClient.updatePipelineStatus(TEST_CONFIG, TEST_PIPELINE, FovusPipelineStatus.RUNNING, _)
     }
 
-    def 'onFlowBegin should send equal configurations once'() {
+    def 'onFlowBegin should send one configuration per process even when their ext is identical'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
         def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
@@ -317,7 +419,9 @@ class FovusTraceObserverTest extends Specification {
         then:
         1 * pipelineClient.getPipeline() >> TEST_PIPELINE
         1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE,
-                [new ResourceConfiguration(benchmarkingProfileName: 'A')], _)
+                { it as Set == [new ResourceConfiguration(processName: 'alignReads', benchmarkingProfileName: 'A'),
+                                new ResourceConfiguration(processName: 'callVariants', benchmarkingProfileName: 'A')] as Set
+                  && it.size() == 2 }, _)
     }
 
     def 'onFlowBegin should not pre-configure again when it fires a second time'() {
@@ -334,7 +438,7 @@ class FovusTraceObserverTest extends Specification {
         1 * pipelineClient.preConfigResources(*_)
     }
 
-    def 'onFlowBegin should still call preConfigResources with an empty list when no process declares a profile'() {
+    def 'onFlowBegin should send a configuration for a process that declares no benchmark'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
         def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
@@ -345,7 +449,122 @@ class FovusTraceObserverTest extends Specification {
 
         then:
         _ * pipelineClient.getPipeline() >> TEST_PIPELINE
-        1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE, [], _)
+        1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE,
+                [new ResourceConfiguration(processName: 'alignReads', maxvCpu: 8)], _)
+    }
+
+    def 'onProcessCreate should record the processes whose benchmark was left out and warn once for each'() {
+        given:
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+
+        when:
+        observer.onProcessCreate(fovusProcess('star-align', [benchmark: { meta.tool }]))
+        observer.onProcessCreate(fovusProcess('fastqc', [benchmark: 'fastqc-profile']))
+        observer.onProcessCreate(fovusProcess('trim', [maxvCpu: 2]))
+
+        then:
+        observer.unresolvedBenchmarkProcesses == ['star-align'] as Set
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('star-align')
+    }
+
+    def 'onProcessCreate should record a process whose benchmark is not text'() {
+        given:
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+
+        when:
+        observer.onProcessCreate(fovusProcess('star-align', [benchmarkingProfileName: 42]))
+
+        then:
+        observer.unresolvedBenchmarkProcesses == ['star-align'] as Set
+        observer.resourceConfigurations['star-align'] == new ResourceConfiguration(processName: 'star-align')
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('benchmarkingProfileName')
+        warnings.list[0].formattedMessage.contains('star-align')
+    }
+
+    def 'onProcessCreate should record nothing when a process sets a text benchmark or none'() {
+        given:
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+
+        when:
+        observer.onProcessCreate(fovusProcess('fastqc', [benchmark: 'fastqc-profile']))
+        observer.onProcessCreate(fovusProcess('trim', [:]))
+
+        then:
+        observer.unresolvedBenchmarkProcesses.isEmpty()
+        warnings.list.isEmpty()
+    }
+
+    private List<ILoggingEvent> warningsAboutOneBenchmarkForAll(Map fovusSettings, Map<String, Map> extByProcess) {
+        def config = new FovusConfig([pipelineName: 'test-pipeline'] + fovusSettings)
+        def pipelineClient = Mock(FovusPipelineClient)
+        pipelineClient.getPipeline() >> TEST_PIPELINE
+        def observer = new FovusTraceObserver(Mock(Session), config, pipelineClient)
+        extByProcess.each { name, ext -> observer.onProcessCreate(fovusProcess(name, ext)) }
+        warnings.list.clear()
+
+        observer.onFlowBegin()
+
+        return warnings.list.findAll { it.formattedMessage.contains('for every process') }
+    }
+
+    def 'onFlowBegin should warn once when fovus.benchmark names the benchmark of every process'() {
+        when:
+        def events = warningsAboutOneBenchmarkForAll([benchmark: 'baseline-profile'],
+                ['star-align': [benchmark: 'star-align'], fastqc: [benchmarkingProfileName: ' STAR-ALIGN ']])
+
+        then:
+        events.size() == 1
+        events[0].formattedMessage.toLowerCase().contains('benchmark star-align,')
+        events[0].formattedMessage.contains('overrides the pipeline benchmark (`fovus.benchmark`) for every process')
+        events[0].formattedMessage.contains('process map and the baseline are not used')
+    }
+
+    def 'onFlowBegin should not warn about one benchmark for all when #description'() {
+        expect:
+        warningsAboutOneBenchmarkForAll(fovusSettings, extByProcess).isEmpty()
+
+        where:
+        description                              | fovusSettings                    | extByProcess
+        'fovus.benchmark is unset'               | [:]                              | ['a': [benchmark: 'star-align']]
+        'one process names no benchmark'         | [benchmark: 'baseline-profile']  | ['a': [benchmark: 'star-align'], 'b': [maxvCpu: 2]]
+        'one process names another benchmark'    | [benchmark: 'baseline-profile']        | ['a': [benchmark: 'star-align'], 'b': [benchmark: 'fastqc']]
+        'no process is counted'                  | [benchmark: 'baseline-profile']        | [:]
+        'every process names Default CPU'        | [benchmark: 'baseline-profile']  | ['a': [benchmarkingProfileName: 'Default CPU']]
+        'every process names Default GPU'        | [benchmark: 'baseline-profile']  | ['a': [benchmarkingProfileName: 'default gpu']]
+        'every process names Default'            | [benchmark: 'baseline-profile']  | ['a': [benchmarkingProfileName: 'Default']]
+    }
+
+    def 'onFlowBegin should not count a process whose benchmark was left out'() {
+        when:
+        def events = warningsAboutOneBenchmarkForAll([benchmark: 'baseline-profile'],
+                ['star-align': [benchmark: 'star-align'], other: [benchmark: { meta.tool }]])
+
+        then:
+        events.size() == 1
+    }
+
+    def 'onProcessCreate should not record a process whose benchmark is resolved when its profile name is left out'() {
+        given:
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+
+        when:
+        observer.onProcessCreate(fovusProcess('star-align', [benchmark: 'star-align', benchmarkingProfileName: { meta.tool }]))
+
+        then:
+        observer.unresolvedBenchmarkProcesses.isEmpty()
+    }
+
+    def 'parseExtensionObject should treat a blank benchmark as no benchmark'() {
+        expect:
+        FovusTraceObserver.parseExtensionObject([benchmark: '  '], 'p').benchmarkingProfileName == null
+        warnings.list.isEmpty()
+    }
+
+    def 'parseExtensionObject should use the profile name when benchmark is blank'() {
+        expect:
+        FovusTraceObserver.parseExtensionObject([benchmark: '  ', benchmarkingProfileName: 'Default CPU'], 'p').benchmarkingProfileName == 'Default CPU'
     }
 
     def 'onFlowBegin should keep going when the pre-configuration fails'() {
