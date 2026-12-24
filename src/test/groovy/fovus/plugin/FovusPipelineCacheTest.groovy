@@ -147,6 +147,7 @@ class FovusPipelineCacheTest extends Specification {
         'RNAseq'      | '@workspace/rnaseq'  | '@WORKSPACE/rnaseq'  || null
         null          | '@workspace/rnaseq'  | 'rnaseq'             || 'rnaseq'
         'rnaseq'      | null                 | 'star'               || 'star'
+        'RNAseq'      | null                 | '@WORKSPACE/rnaseq'  || '@WORKSPACE/rnaseq'
     }
 
     def 'getOrCreatePipelineId should update a reused pipeline whose benchmark changed once, before returning, and not again on a second call'() {

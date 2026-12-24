@@ -57,7 +57,7 @@ class FovusPipelineCache {
             final existingPipelineStatus = existingPipeline.status.toString()
 
             if (existingPipelineStatus in ["CREATED", "COMPLETED", "RUNNING", "FAILED"]) {
-                applyConfiguredBenchmark(pipelineClient, fovusConfig, pipelineName, existingPipeline)
+                applyConfiguredBenchmark(pipelineClient, fovusConfig, pipelineName, existingPipelineId, existingPipeline)
                 pipelineClient.setPipeline(pipelineName, existingPipelineId)
                 return existingPipelineId
             }
@@ -97,9 +97,9 @@ class FovusPipelineCache {
     private static void applyConfiguredBenchmark(FovusPipelineClient pipelineClient,
                                                  FovusConfig fovusConfig,
                                                  String pipelineName,
+                                                 String pipelineId,
                                                  FovusPipeline pipeline) {
         final target = benchmarkToApply(pipeline, fovusConfig.getBenchmark())
-        final pipelineId = pipeline.pipelineId
         if (!target || APPLIED_BENCHMARK_BY_PIPELINE_ID.get(pipelineId) == target) {
             return
         }
