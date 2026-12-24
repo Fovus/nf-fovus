@@ -176,6 +176,9 @@ class FovusTraceObserverTest extends Specification {
 
         then:
         configuration.benchmarkingProfileName == null
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('ext.benchmark')
+        warnings.list[0].formattedMessage.contains('alignReads')
     }
 
     def 'parseExtensionObject should leave out a benchmark that is not text, warn once and not fall back'() {
@@ -349,6 +352,9 @@ class FovusTraceObserverTest extends Specification {
         expect:
         FovusTraceObserver.parseExtensionObject([benchmarkingProfileName: profileName, maxvCpu: 2], 'alignReads')
                 == new ResourceConfiguration(processName: 'alignReads', maxvCpu: 2)
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('benchmarkingProfileName')
+        warnings.list[0].formattedMessage.contains('alignReads')
 
         where:
         profileName << [{ 'A' }, '_nf_config_4553341a$_run_closure6$_closure22$_closure38@6fde6f05', 42]
@@ -471,6 +477,9 @@ class FovusTraceObserverTest extends Specification {
         then:
         observer.unresolvedBenchmarkProcesses == ['star-align'] as Set
         observer.resourceConfigurations['star-align'] == new ResourceConfiguration(processName: 'star-align')
+        warnings.list.size() == 1
+        warnings.list[0].formattedMessage.contains('benchmarkingProfileName')
+        warnings.list[0].formattedMessage.contains('star-align')
     }
 
     def 'onProcessCreate should record nothing when a process sets a text benchmark or none'() {
