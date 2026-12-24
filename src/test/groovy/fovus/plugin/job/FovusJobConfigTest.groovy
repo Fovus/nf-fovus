@@ -319,4 +319,51 @@ class FovusJobConfigTest extends Specification {
         expect:
         payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'from-file'
     }
+
+    private String fileJobConstraintBenchmark = ''
+
+    private TaskRun taskWithJobConfigFile(String benchmarkFields, Map ext = [:]) {
+        final jobConfigFile = workDir.resolve('exported_job_config.json')
+        jobConfigFile.text = """{
+            ${benchmarkFields}
+            "environment": {"containerized": {"container": "Docker", "version": "20.10.18", "imagePath": "ubuntu"}},
+            "constraints": {"jobConstraints": {"supportedCpuArchitectures": ["x86-64"]${fileJobConstraintBenchmark}}, "taskConstraints": {}},
+            "objective": {},
+            "workload": {}
+        }"""
+        return taskWith([ext: ext + [jobConfigFile: jobConfigFile.toString()]])
+    }
+
+    def 'the top-level benchmark of an exported job config file should become the job benchmark'() {
+        given:
+        final task = taskWithJobConfigFile('"benchmark": "@workspace/rnaseq:fast",')
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == '@workspace/rnaseq:fast'
+    }
+
+    def 'the job constraints benchmark of a job config file should win over its top-level benchmark'() {
+        given:
+        fileJobConstraintBenchmark = ', "benchmarkingProfileName": "from-constraints"'
+        final task = taskWithJobConfigFile('"benchmark": "top-level",')
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'from-constraints'
+    }
+
+    def 'a job config file with no benchmark should send none'() {
+        given:
+        final task = taskWithJobConfigFile('')
+
+        expect:
+        !payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.containsKey('benchmarkingProfileName')
+    }
+
+    def 'ext.benchmark should win over the benchmark of a job config file'() {
+        given:
+        final task = taskWithJobConfigFile('"benchmark": "top-level",', [benchmark: 'explicit'])
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'explicit'
+    }
 }

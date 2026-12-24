@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.module.SimpleModule
 import com.fasterxml.jackson.databind.node.ObjectNode
 import groovy.json.JsonSlurper
 import groovy.transform.CompileStatic
+import groovy.transform.PackageScope
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.core.JsonParser
 import com.fasterxml.jackson.databind.DeserializationContext
@@ -50,6 +51,15 @@ class FovusJobConfigBuilder {
     static FovusJobConfig fromJsonFile(String path) {
         String jsonData = new File(path).getText()
         return fromJsonString(jsonData)
+    }
+
+    @PackageScope
+    static String benchmarkOfJobConfigFile(String path) {
+        def json = new JsonSlurper().parse(new File(path)) as Map
+        def constraints = json?.constraints as Map
+        def jobConstraints = constraints?.jobConstraints as Map
+        def constraintsBenchmark = jobConstraints?.benchmarkingProfileName
+        return (constraintsBenchmark != null ? constraintsBenchmark : json?.benchmark) as String
     }
 }
 
