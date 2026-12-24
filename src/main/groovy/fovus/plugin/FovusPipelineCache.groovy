@@ -70,7 +70,7 @@ class FovusPipelineCache {
 
     @PackageScope
     static String benchmarkToApply(FovusPipeline pipeline, String configured) {
-        final pipelineHasBenchmark = pipeline.benchmarkName || pipeline.benchmarkReference
+        final pipelineHasBenchmark = hasBenchmark(pipeline)
         if (!configured && !pipelineHasBenchmark) {
             return null
         }
@@ -84,6 +84,10 @@ class FovusPipelineCache {
             return null
         }
         return target
+    }
+
+    private static boolean hasBenchmark(FovusPipeline pipeline) {
+        return pipeline.benchmarkName || pipeline.benchmarkReference
     }
 
     private static String toComparable(String benchmark) {
@@ -100,12 +104,14 @@ class FovusPipelineCache {
             return
         }
         final oldBenchmark = pipeline.describeBenchmark()
+        // With no old benchmark, describeBenchmark() gives `none`, which is not a benchmark the update accepts.
+        final keepOldBenchmarkAdvice = hasBenchmark(pipeline) ? "set fovus.benchmark to ${oldBenchmark}" : 'remove fovus.benchmark'
         try {
             pipelineClient.updatePipelineBenchmark(fovusConfig, pipelineId, target)
         } catch (Exception e) {
             throw new RuntimeException("[FOVUS] Cannot change the benchmark of pipeline ${pipelineName} (${pipelineId}) " +
                     "from ${oldBenchmark} to ${target}: ${e.message?.trim()}. To run anyway, set fovus.pipelineName " +
-                    "to a new name, or set fovus.benchmark to ${oldBenchmark}.", e)
+                    "to a new name, or ${keepOldBenchmarkAdvice}.", e)
         }
         APPLIED_BENCHMARK_BY_PIPELINE_ID.put(pipelineId, target)
         log.info "[FOVUS] Pipeline ${pipelineName}: benchmark changed from ${oldBenchmark} to ${target}"

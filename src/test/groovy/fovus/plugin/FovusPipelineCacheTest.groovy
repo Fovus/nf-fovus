@@ -220,6 +220,28 @@ class FovusPipelineCacheTest extends Specification {
         second.message == first.message
     }
 
+    def 'getOrCreatePipelineId should tell the user to remove fovus.benchmark when the update of a pipeline with no benchmark fails'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        def noBenchmarkPipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED, null,
+                                                    null)
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-cached') >> noBenchmarkPipeline
+        1 * pipelineClient.updatePipelineBenchmark(STAR_CONFIG, 'p-cached', 'star') >> {
+            throw new RuntimeException('Failed to update Fovus pipeline benchmark: Benchmark star was not found')
+        }
+        0 * pipelineClient.setPipeline(_, _)
+        def failure = thrown(RuntimeException)
+        failure.message == '[FOVUS] Cannot change the benchmark of pipeline test-pipeline (p-cached) from ' +
+                'none to star: Failed to update Fovus pipeline benchmark: Benchmark star was not found. ' +
+                'To run anyway, set fovus.pipelineName to a new name, or remove fovus.benchmark.'
+    }
+
     def 'getOrCreatePipelineId should not update the benchmark of the pipeline a hosted run is given'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
