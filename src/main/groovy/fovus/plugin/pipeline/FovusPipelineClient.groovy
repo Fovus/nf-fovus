@@ -131,13 +131,27 @@ class FovusPipelineClient {
         }
 
         final jsonData = new JsonSlurper().parseText(result.output)
+        final benchmark = jsonData["benchmark"]
+        final benchmarkFields = benchmark instanceof Map ? benchmark as Map : [:]
         final pipeline = new FovusPipeline(
                 jsonData["name"] as String,
                 jsonData["pipelineId"] as String,
-                jsonData["status"] as FovusPipelineStatus
+                jsonData["status"] as FovusPipelineStatus,
+                benchmarkFields["benchmarkName"] as String,
+                benchmarkFields["qualifiedReference"] as String
         )
 
         return pipeline
+    }
+
+    void updatePipelineBenchmark(FovusConfig config, String pipelineId, String benchmark) {
+        def command = [config.getCliPath(), '--silence', 'pipeline', 'update', '--pipeline-id', pipelineId,
+                       '--benchmark', benchmark]
+
+        def result = runCli(command, config.cliEnv())
+        if (result.exitCode != 0) {
+            throw new RuntimeException("Failed to update Fovus pipeline benchmark: ${config.redactSecret(result.error)}")
+        }
     }
 
     void setPipeline(String pipelineName, String pipelineId) {
