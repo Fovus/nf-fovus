@@ -75,18 +75,30 @@ class FovusPipelineClient {
         return pipelineId
     }
 
+    String readCliVersion(FovusConfig config) {
+        try {
+            final result = runCli([config.getCliPath(), '--version'], config.cliEnv())
+            return result.exitCode == 0 ? result.output?.trim() : null
+        } catch (Exception e) {
+            log.debug "[FOVUS] Could not run ${config.getCliPath()} --version: ${e.message}"
+            return null
+        }
+    }
+
     private static String parsePipelineId(String output, FovusConfig config) {
         String pipelineId = null
+        Exception cause = null
         if (output?.trim()) {
             try {
                 pipelineId = (new JsonSlurper().parseText(output.trim()) as Map).get('pipelineId') as String
-            } catch (JsonException | ClassCastException ignored) {
-                // Falls through to the error below, which carries the output.
+            } catch (JsonException | ClassCastException e) {
+                cause = e
             }
         }
         if (!pipelineId) {
             throw new RuntimeException(
-                    "[FOVUS] Cannot read the pipeline ID from fovus pipeline create: ${config.redactSecret(output ?: '').take(200)}")
+                    "[FOVUS] Cannot read the pipeline ID from fovus pipeline create: ${config.redactSecret(output ?: '').take(200)}",
+                    cause)
         }
         return pipelineId
     }

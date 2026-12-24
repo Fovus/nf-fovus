@@ -23,6 +23,8 @@ class FovusPipelineCache {
                                         FovusConfig fovusConfig,
                                         String pipelineName,
                                         String runCommand) {
+        FovusCliVersion.requireMinimum(pipelineClient, fovusConfig)
+
         final pipelineIdFromEnv = FovusEnvironment.getPipelineId()
 
         log.trace("[FOVUS] WORKFLOW_HOST: ${FovusEnvironment.getWorkflowHost()}")
