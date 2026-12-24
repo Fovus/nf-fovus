@@ -24,6 +24,10 @@ class FovusTaskHandlerTest extends Specification {
     @TempDir
     Path workDir
 
+    def setup() {
+        FovusJobClient.jobConfigCache.clear()
+    }
+
     /** A handler for a submitted, running task whose Fovus task reports {@code fovusStatus}. */
     private FovusTaskHandler runningHandler(FovusTaskStatus fovusStatus) {
         final handler = newHandler()
@@ -386,7 +390,8 @@ class FovusTaskHandlerTest extends Specification {
         given:
         final executor = submittingExecutor()
         final task = new TaskRun(name: 'NFCORE_RNASEQ:RNASEQ:FASTQC (1)', workDir: workDir,
-                processor: Stub(TaskProcessor) { getName() >> FASTQC }, config: new TaskConfig([:]))
+                processor: Stub(TaskProcessor) { getName() >> FASTQC },
+                config: new TaskConfig([ext: [jobConfigFile: newHandler().task.config.ext.jobConfigFile]]))
         final handler = handlerOf(task, executor)
         List createJobArguments = []
 

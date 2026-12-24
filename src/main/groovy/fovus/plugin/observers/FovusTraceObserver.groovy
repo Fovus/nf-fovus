@@ -138,20 +138,19 @@ class FovusTraceObserver implements TraceObserverV2 {
     }
 
     private void warnIfOneBenchmarkForAll() {
-        final pipelineBenchmark = fovusConfig.getBenchmark()
-        if (pipelineBenchmark == null) return
-        final normalizedPipelineBenchmark = normalizeBenchmarkName(pipelineBenchmark)
-        if (normalizedPipelineBenchmark in DEFAULT_BENCHMARK_NAMES) return
+        if (fovusConfig.getBenchmark() == null) return
 
         final countedBenchmarkNames = resourceConfigurations
                 .findAll { name, configuration -> !(name in unresolvedBenchmarkProcesses) }
                 .values()
                 .collect { it.benchmarkingProfileName }
-        if (countedBenchmarkNames.isEmpty()) return
-        if (countedBenchmarkNames.every { it != null && normalizeBenchmarkName(it) == normalizedPipelineBenchmark }) {
-            log.warn "[FOVUS] Every process names the benchmark ${pipelineBenchmark}, so it overrides the pipeline " +
-                     "benchmark (`fovus.benchmark`) for every process: the process map and the baseline are not used"
-        }
+        if (countedBenchmarkNames.isEmpty() || countedBenchmarkNames.any { it == null }) return
+
+        final distinctBenchmarkNames = countedBenchmarkNames.collect { normalizeBenchmarkName(it) }.toSet()
+        if (distinctBenchmarkNames.size() != 1 || distinctBenchmarkNames.first() in DEFAULT_BENCHMARK_NAMES) return
+
+        log.warn "[FOVUS] Every process names the benchmark ${countedBenchmarkNames.first().trim()}, so it overrides " +
+                 "the pipeline benchmark (`fovus.benchmark`) for every process: the process map and the baseline are not used"
     }
 
     private static String normalizeBenchmarkName(String name) {

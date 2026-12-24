@@ -288,6 +288,7 @@ class FovusJobConfigTest extends Specification {
         description                                     | taskConfig                                                           | expectedName
         'ext.benchmark over ext.benchmarkingProfileName' | [ext: [benchmark: 'a', benchmarkingProfileName: 'b']]                | 'a'
         'ext.benchmarkingProfileName alone'              | [ext: [benchmarkingProfileName: 'b']]                                | 'b'
+        'ext.benchmarkingProfileName when ext.benchmark is blank' | [ext: [benchmark: ' ', benchmarkingProfileName: 'b']]      | 'b'
         'the task config benchmarkingProfileName alone'  | [benchmarkingProfileName: 'c']                                       | 'c'
         'ext.benchmarkingProfileName over the task config' | [ext: [benchmarkingProfileName: 'b'], benchmarkingProfileName: 'c'] | 'b'
     }

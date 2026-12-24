@@ -25,7 +25,7 @@ both are set, `ext.benchmark` wins.
 
 A top-level `process { ext.benchmark = ... }` applies to every process. It bypasses the pipeline
 benchmark for all of them, so neither the process map nor the baseline is used. The plugin logs a
-warning when `fovus.benchmark` is set and every process names the same benchmark.
+warning when `fovus.benchmark` is set and every process names the same benchmark, unless that benchmark is Default, Default CPU or Default GPU.
 
 ## Automated authentication (`fovus.auth`)
 

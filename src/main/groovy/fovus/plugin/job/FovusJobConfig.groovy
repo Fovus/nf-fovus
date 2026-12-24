@@ -128,9 +128,13 @@ class FovusJobConfig {
 
     @PackageScope
     static Object explicitBenchmarkName(Map<String, Object> extension, TaskConfig config) {
-        if (extension?.benchmark != null) return extension.benchmark
+        if (!isBlank(extension?.benchmark)) return extension.benchmark
         if (extension?.benchmarkingProfileName != null) return extension.benchmarkingProfileName
         return config.get('benchmarkingProfileName')
+    }
+
+    private static boolean isBlank(Object benchmarkName) {
+        return benchmarkName == null || (benchmarkName instanceof CharSequence && benchmarkName.toString().isBlank())
     }
 
     private Environment createEnvironment(FovusJobConfig fovusJobConfig) {
