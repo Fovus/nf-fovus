@@ -38,6 +38,7 @@ class FovusTraceObserverTest extends Specification {
 
     def cleanup() {
         observerLogger.detachAppender(warnings)
+        warnings.stop()
     }
 
     /** Write a JSON job config file and return its path, as `ext.jobConfigFile` would name it. */
@@ -492,6 +493,72 @@ class FovusTraceObserverTest extends Specification {
 
         then:
         observer.unresolvedBenchmarkProcesses.isEmpty()
+        warnings.list.isEmpty()
+    }
+
+    private List<ILoggingEvent> warningsAboutOneBenchmarkForAll(Map fovusSettings, Map<String, Map> extByProcess) {
+        def config = new FovusConfig([pipelineName: 'test-pipeline'] + fovusSettings)
+        def pipelineClient = Mock(FovusPipelineClient)
+        pipelineClient.getPipeline() >> TEST_PIPELINE
+        def observer = new FovusTraceObserver(Mock(Session), config, pipelineClient)
+        extByProcess.each { name, ext -> observer.onProcessCreate(fovusProcess(name, ext)) }
+        warnings.list.clear()
+
+        observer.onFlowBegin()
+
+        return warnings.list.findAll { it.formattedMessage.contains('for every process') }
+    }
+
+    def 'onFlowBegin should warn once when fovus.benchmark names the benchmark of every process'() {
+        when:
+        def events = warningsAboutOneBenchmarkForAll([benchmark: 'Star-Align'],
+                ['star-align': [benchmark: 'star-align'], fastqc: [benchmarkingProfileName: ' STAR-ALIGN ']])
+
+        then:
+        events.size() == 1
+        events[0].formattedMessage.contains('Star-Align')
+        events[0].formattedMessage.contains('overrides the pipeline benchmark (`fovus.benchmark`) for every process')
+        events[0].formattedMessage.contains('process map and the baseline are not used')
+    }
+
+    def 'onFlowBegin should not warn about one benchmark for all when #description'() {
+        expect:
+        warningsAboutOneBenchmarkForAll(fovusSettings, extByProcess).isEmpty()
+
+        where:
+        description                              | fovusSettings                    | extByProcess
+        'fovus.benchmark is unset'               | [:]                              | ['a': [benchmark: 'star-align']]
+        'one process names no benchmark'         | [benchmark: 'star-align']        | ['a': [benchmark: 'star-align'], 'b': [maxvCpu: 2]]
+        'one process names another benchmark'    | [benchmark: 'star-align']        | ['a': [benchmark: 'star-align'], 'b': [benchmark: 'fastqc']]
+        'no process is counted'                  | [benchmark: 'star-align']        | [:]
+        'every process names Default CPU'        | [benchmark: 'Default CPU']       | ['a': [benchmarkingProfileName: 'Default CPU']]
+        'every process names Default GPU'        | [benchmark: 'Default GPU']       | ['a': [benchmarkingProfileName: 'default gpu']]
+        'every process names Default'            | [benchmark: 'Default']           | ['a': [benchmarkingProfileName: 'Default']]
+    }
+
+    def 'onFlowBegin should not count a process whose benchmark was left out'() {
+        when:
+        def events = warningsAboutOneBenchmarkForAll([benchmark: 'star-align'],
+                ['star-align': [benchmark: 'star-align'], other: [benchmark: { meta.tool }]])
+
+        then:
+        events.size() == 1
+    }
+
+    def 'onProcessCreate should not record a process whose benchmark is resolved when its profile name is left out'() {
+        given:
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+
+        when:
+        observer.onProcessCreate(fovusProcess('star-align', [benchmark: 'star-align', benchmarkingProfileName: { meta.tool }]))
+
+        then:
+        observer.unresolvedBenchmarkProcesses.isEmpty()
+    }
+
+    def 'parseExtensionObject should treat a blank benchmark as no benchmark'() {
+        expect:
+        FovusTraceObserver.parseExtensionObject([benchmark: '  '], 'p').benchmarkingProfileName == null
         warnings.list.isEmpty()
     }
 
