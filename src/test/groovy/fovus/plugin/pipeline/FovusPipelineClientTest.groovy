@@ -20,7 +20,11 @@ class FovusPipelineClientTest extends Specification {
     private static class CapturingClient extends FovusPipelineClient {
         List<String> captured
         Map<String, String> capturedEnv
-        String output = "{'pipelineId': 'p-123'}"
+        String output = """{
+  "pipelineId": "p-123",
+  "name": "test-pipeline",
+  "status": "created"
+}"""
 
         @Override
         protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
@@ -53,6 +57,61 @@ class FovusPipelineClientTest extends Specification {
         and:
         flagValue(client.captured, '--workflow-manager-version') == BuildInfo.version
         flagValue(client.captured, '--run-command') == RUN_COMMAND
+    }
+
+    def 'createPipeline should send the benchmark right after the workflow host, before run metadata'() {
+        given:
+        def client = new CapturingClient()
+        def config = new FovusConfig([pipelineName: 'test-pipeline', cliPath: 'fovus', benchmark: 'acme/rnaseq'])
+
+        when:
+        client.createPipeline(config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        client.captured[6..10] == ['--workflow-host', 'local', '--json', '--benchmark', 'acme/rnaseq']
+        client.captured.indexOf('--run-command') > 10
+    }
+
+    def 'createPipeline should send --json and no benchmark when none is set'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createPipeline(TEST_CONFIG, 'test-pipeline')
+
+        then:
+        client.captured[6..8] == ['--workflow-host', 'local', '--json']
+        !client.captured.contains('--benchmark')
+    }
+
+    def 'createPipeline should fail naming the output when no pipeline ID can be read'() {
+        given:
+        def client = new CapturingClient()
+        client.output = output
+
+        when:
+        client.createPipeline(TEST_CONFIG, 'test-pipeline')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.startsWith('[FOVUS] Cannot read the pipeline ID from fovus pipeline create:')
+
+        where:
+        output << ['Pipeline x created.', '', '{"name": "x"}']
+    }
+
+    def 'createPipeline should redact the token and cut the output in the unreadable-ID error'() {
+        given:
+        def client = new CapturingClient()
+        client.output = 'pat-secret-value ' + ('x' * 300)
+
+        when:
+        client.createPipeline(AUTH_CONFIG, 'test-pipeline')
+
+        then:
+        def e = thrown(RuntimeException)
+        !e.message.contains('pat-secret-value')
+        e.message.length() < 300
     }
 
     def 'createPipeline should omit the run command when there is none'() {

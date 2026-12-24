@@ -18,6 +18,7 @@ import nextflow.config.spec.ScopeName
  *
  * fovus {
  *     cliPath = '/opt/miniconda3/bin/fovus'
+ *     benchmark = 'acme/rnaseq'
  * }
  */
 @ScopeName('fovus')
@@ -48,6 +49,13 @@ class FovusConfig implements ConfigScope {
     @Description('(Optional) The project name to group jobs and pipelines for budget management.')
     final public String projectName
 
+    @ConfigOption
+    @Description("""
+        (Optional) The pipeline benchmark reference (a name, an alias or `default/nextflow`) sent when the plugin
+        creates the pipeline. It is not sent on Fovus-hosted runs.
+    """)
+    final public String benchmark
+
     @Description('(Optional) Non-interactive Fovus CLI authentication for automated runs. See `fovus.auth`.')
     final public FovusAuthConfig auth
 
@@ -69,12 +77,15 @@ class FovusConfig implements ConfigScope {
         }
 
         this.projectName = config.projectName ?: null
+        this.benchmark = (config.benchmark as String)?.trim() ?: null
         this.auth = auth ?: new FovusAuthConfig()
     }
 
     String getCliPath() {cliPath}
 
     String getPipelineName() { pipelineName }
+
+    String getBenchmark() { benchmark }
 
     FovusAuthConfig getAuth() { auth }
 

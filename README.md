@@ -9,8 +9,14 @@ fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
     pipelineName = 'my-pipeline'                // required
     projectName  = 'my-project'                 // optional
+    benchmark = 'acme/rnaseq'  // optional: the pipeline benchmark
 }
 ```
+
+`benchmark` is a pipeline benchmark reference: a name, an alias, or `default/nextflow`. The plugin
+sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin needs the `fovus` CLI
+2.0.77 or later, and it stops the run with the upgrade command `pip install --upgrade fovus` on an
+older one.
 
 ## Automated authentication (`fovus.auth`)
 
