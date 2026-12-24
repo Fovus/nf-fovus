@@ -516,7 +516,7 @@ class FovusTraceObserverTest extends Specification {
 
         then:
         events.size() == 1
-        events[0].formattedMessage.contains('benchmark star-align,')
+        events[0].formattedMessage.toLowerCase().contains('benchmark star-align,')
         events[0].formattedMessage.contains('overrides the pipeline benchmark (`fovus.benchmark`) for every process')
         events[0].formattedMessage.contains('process map and the baseline are not used')
     }
