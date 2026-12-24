@@ -1,5 +1,6 @@
 package fovus.plugin.pipeline
 
+import groovy.json.JsonException
 import groovy.json.JsonGenerator
 import groovy.json.JsonSlurper
 import groovy.transform.CompileStatic
@@ -54,7 +55,10 @@ class FovusPipelineClient {
 
     String createPipeline(FovusConfig config, String name, String runCommand) {
         def command = [config.getCliPath(), '--silence', 'pipeline', 'create', '--name', name, '--workflow-host',
-                       'local']
+                       'local', '--json']
+        if (config.getBenchmark()) {
+            command << '--benchmark' << config.getBenchmark()
+        }
         appendRunMetadata(command, runCommand, config)
 
         def result = runCli(command, config.cliEnv())
@@ -62,17 +66,28 @@ class FovusPipelineClient {
         if (result.exitCode != 0) {
             throw new RuntimeException("Failed to create Fovus pipeline: ${config.redactSecret(result.error)}")
         }
-        def slurper = new JsonSlurper()
-        // Parse the string. JsonSlurper is often lenient with single quotes.
-        log.debug "[FOVUS] Output: ${config.redactSecret(result.output.trim().split('\n')[-1])}"
-
-        def dataObject = slurper.parseText((result.output.trim().split('\n')[-1]).replaceAll("'", '"')) as Map
-        def pipelineId = dataObject.get("pipelineId") as String
+        def pipelineId = parsePipelineId(result.output, config)
 
         log.debug "[FOVUS] Pipeline created with ID: $pipelineId"
 
         this.pipeline = new FovusPipeline(name, pipelineId)
 
+        return pipelineId
+    }
+
+    private static String parsePipelineId(String output, FovusConfig config) {
+        String pipelineId = null
+        if (output?.trim()) {
+            try {
+                pipelineId = (new JsonSlurper().parseText(output.trim()) as Map).get('pipelineId') as String
+            } catch (JsonException | ClassCastException ignored) {
+                // Falls through to the error below, which carries the output.
+            }
+        }
+        if (!pipelineId) {
+            throw new RuntimeException(
+                    "[FOVUS] Cannot read the pipeline ID from fovus pipeline create: ${config.redactSecret(output ?: '').take(200)}")
+        }
         return pipelineId
     }
 

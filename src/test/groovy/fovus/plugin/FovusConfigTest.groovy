@@ -42,4 +42,16 @@ class FovusConfigTest extends Specification {
         then:
         thrown(IllegalArgumentException)
     }
+
+    def 'benchmark should be trimmed, and blank or absent should become null'() {
+        expect:
+        new FovusConfig([pipelineName: 'test-pipeline'] + extra).benchmark == expected
+
+        where:
+        extra                          | expected
+        [benchmark: 'acme/rnaseq']     | 'acme/rnaseq'
+        [benchmark: '  acme/rnaseq  '] | 'acme/rnaseq'
+        [benchmark: '  ']              | null
+        [:]                            | null
+    }
 }
