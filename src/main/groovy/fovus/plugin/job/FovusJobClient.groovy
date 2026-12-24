@@ -170,10 +170,6 @@ class FovusJobClient {
         return FovusUtil.executeCommand(command, env)
     }
 
-    String getDefaultJobConfig(String benchmarkingProfileName) {
-        return getDefaultJobConfig(benchmarkingProfileName, null, null)
-    }
-
     /**
      * The default job config Fovus resolves for a benchmark name, or, with no name, for the process of a pipeline.
      * The CLI rejects a process without a pipeline ID, so the process is sent only with one.
@@ -225,10 +221,6 @@ class FovusJobClient {
         ])
 
         return result.output
-    }
-
-    String getDefaultJobConfig() {
-        getDefaultJobConfig("Default")
     }
 }
 
