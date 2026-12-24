@@ -20,7 +20,6 @@ class FovusCliVersionTest extends Specification {
     private Logger logger
     private Level levelBefore
 
-    /** Counts how many times the CLI is started. */
     private static class CountingClient extends FovusPipelineClient {
         int starts = 0
 
@@ -105,6 +104,7 @@ class FovusCliVersionTest extends Specification {
         description    | output                | exitCode
         'no output'    | ''                    | 0
         'no version'   | 'command not found'   | 0
+        'one number'   | 'fovus, version 2'    | 0
         'exit code 1'  | 'fovus, version 2.0.1' | 1
     }
 

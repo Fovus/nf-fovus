@@ -31,19 +31,19 @@ class FovusCliVersion {
     }
 
     private static String readVersion(FovusPipelineClient client, FovusConfig config) {
-        final Matcher matcher = (client.readCliVersion(config) ?: '') =~ /version\s+(\d+(?:\.\d+)*)/
+        final Matcher matcher = (client.readCliVersion(config) ?: '') =~ /version\s+(\d+)\.(\d+)\.(\d+)/
         if (!matcher.find()) {
             log.warn "[FOVUS] Cannot read the Fovus CLI version from '${config.getCliPath()}'; skipping the minimum-version check"
             return UNREADABLE
         }
-        return matcher.group(1)
+        return "${matcher.group(1)}.${matcher.group(2)}.${matcher.group(3)}"
     }
 
     private static int compareVersions(String left, String right) {
         final leftParts = left.split(/\./).collect { it as int }
         final rightParts = right.split(/\./).collect { it as int }
-        for (int i = 0; i < Math.max(leftParts.size(), rightParts.size()); i++) {
-            final difference = (i < leftParts.size() ? leftParts[i] : 0) <=> (i < rightParts.size() ? rightParts[i] : 0)
+        for (int i = 0; i < 3; i++) {
+            final difference = leftParts[i] <=> rightParts[i]
             if (difference != 0) {
                 return difference
             }
