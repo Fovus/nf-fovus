@@ -382,6 +382,22 @@ class FovusTaskHandlerTest extends Specification {
         !arguments.contains('--benchmarking-profile-name')
     }
 
+    def 'submit should pass no Default benchmark to job create when the task names none'() {
+        given:
+        final executor = submittingExecutor()
+        final task = new TaskRun(name: 'NFCORE_RNASEQ:RNASEQ:FASTQC (1)', workDir: workDir,
+                processor: Stub(TaskProcessor) { getName() >> FASTQC }, config: new TaskConfig([:]))
+        final handler = handlerOf(task, executor)
+        List createJobArguments = []
+
+        when:
+        handler.submit()
+
+        then:
+        1 * handler.jobClient.createJob(*_) >> { arguments -> createJobArguments = arguments; 'job-1' }
+        createJobArguments.every { !(it instanceof String) || !it.startsWith('Default') }
+    }
+
     def 'a queued task should fail on its own after 30 failed job status lookups in a row'() {
         given:
         def handler = newHandler()
