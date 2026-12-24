@@ -511,12 +511,12 @@ class FovusTraceObserverTest extends Specification {
 
     def 'onFlowBegin should warn once when fovus.benchmark names the benchmark of every process'() {
         when:
-        def events = warningsAboutOneBenchmarkForAll([benchmark: 'Star-Align'],
+        def events = warningsAboutOneBenchmarkForAll([benchmark: 'baseline-profile'],
                 ['star-align': [benchmark: 'star-align'], fastqc: [benchmarkingProfileName: ' STAR-ALIGN ']])
 
         then:
         events.size() == 1
-        events[0].formattedMessage.contains('Star-Align')
+        events[0].formattedMessage.contains('benchmark star-align,')
         events[0].formattedMessage.contains('overrides the pipeline benchmark (`fovus.benchmark`) for every process')
         events[0].formattedMessage.contains('process map and the baseline are not used')
     }
@@ -528,17 +528,17 @@ class FovusTraceObserverTest extends Specification {
         where:
         description                              | fovusSettings                    | extByProcess
         'fovus.benchmark is unset'               | [:]                              | ['a': [benchmark: 'star-align']]
-        'one process names no benchmark'         | [benchmark: 'star-align']        | ['a': [benchmark: 'star-align'], 'b': [maxvCpu: 2]]
-        'one process names another benchmark'    | [benchmark: 'star-align']        | ['a': [benchmark: 'star-align'], 'b': [benchmark: 'fastqc']]
-        'no process is counted'                  | [benchmark: 'star-align']        | [:]
-        'every process names Default CPU'        | [benchmark: 'Default CPU']       | ['a': [benchmarkingProfileName: 'Default CPU']]
-        'every process names Default GPU'        | [benchmark: 'Default GPU']       | ['a': [benchmarkingProfileName: 'default gpu']]
-        'every process names Default'            | [benchmark: 'Default']           | ['a': [benchmarkingProfileName: 'Default']]
+        'one process names no benchmark'         | [benchmark: 'baseline-profile']  | ['a': [benchmark: 'star-align'], 'b': [maxvCpu: 2]]
+        'one process names another benchmark'    | [benchmark: 'baseline-profile']        | ['a': [benchmark: 'star-align'], 'b': [benchmark: 'fastqc']]
+        'no process is counted'                  | [benchmark: 'baseline-profile']        | [:]
+        'every process names Default CPU'        | [benchmark: 'baseline-profile']  | ['a': [benchmarkingProfileName: 'Default CPU']]
+        'every process names Default GPU'        | [benchmark: 'baseline-profile']  | ['a': [benchmarkingProfileName: 'default gpu']]
+        'every process names Default'            | [benchmark: 'baseline-profile']  | ['a': [benchmarkingProfileName: 'Default']]
     }
 
     def 'onFlowBegin should not count a process whose benchmark was left out'() {
         when:
-        def events = warningsAboutOneBenchmarkForAll([benchmark: 'star-align'],
+        def events = warningsAboutOneBenchmarkForAll([benchmark: 'baseline-profile'],
                 ['star-align': [benchmark: 'star-align'], other: [benchmark: { meta.tool }]])
 
         then:
