@@ -230,9 +230,11 @@ class FovusTraceObserver implements TraceObserverV2 {
 
     private static final Set<String> DEFAULT_BENCHMARK_NAMES = ['default', 'defaultcpu', 'defaultgpu'] as Set<String>
 
-    // The key whose value names the benchmark: ext.benchmark wins, also when it was left out.
+    // The key whose value names the benchmark: ext.benchmark wins, also when it was left out, unless it is blank.
     private static String benchmarkKeyOf(Map ext, Set<String> leftOutKeys) {
-        return ext.get('benchmark') != null || 'benchmark' in leftOutKeys ? 'benchmark' : 'benchmarkingProfileName'
+        final benchmark = ext.get('benchmark')
+        final isBlank = benchmark == null || (benchmark instanceof CharSequence && benchmark.toString().isBlank())
+        return !isBlank || 'benchmark' in leftOutKeys ? 'benchmark' : 'benchmarkingProfileName'
     }
 
     // Every ext key parseExtensionObject reads; a key missing here is never evaluated for pre-configuration.
