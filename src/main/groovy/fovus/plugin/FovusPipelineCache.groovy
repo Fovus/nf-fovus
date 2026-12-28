@@ -78,12 +78,29 @@ class FovusPipelineCache {
         if (!pipelineHasBenchmark) {
             return target
         }
-        final comparableTarget = toComparable(target)
-        if (comparableTarget == toComparable(pipeline.benchmarkName)
-                || comparableTarget == toComparable(pipeline.benchmarkReference)) {
+        return isSameBenchmark(target, pipeline) ? null : target
+    }
+
+    // Fovus keeps a pipeline's preset when only the preset changes, so presets are not compared. A scope
+    // is compared only when both sides name one.
+    private static boolean isSameBenchmark(String configured, FovusPipeline pipeline) {
+        final wanted = scopeAndName(configured)
+        final reported = scopeAndName(pipeline.benchmarkReference)
+        final namesMatch = wanted.name == toComparable(pipeline.benchmarkName) || wanted.name == reported?.name
+        return namesMatch && (!wanted.scope || !reported?.scope || wanted.scope == reported.scope)
+    }
+
+    // `[@fovus/|@workspace/]<benchmark>[:<preset>]`, lowercased
+    private static Map<String, String> scopeAndName(String reference) {
+        final benchmark = toComparable(FovusPipeline.withoutPreset(reference))
+        if (!benchmark) {
             return null
         }
-        return target
+        final slash = benchmark.indexOf('/')
+        if (benchmark.startsWith('@') && slash > 0) {
+            return [scope: benchmark.substring(0, slash), name: benchmark.substring(slash + 1)]
+        }
+        return [scope: null, name: benchmark]
     }
 
     private static boolean hasBenchmark(FovusPipeline pipeline) {

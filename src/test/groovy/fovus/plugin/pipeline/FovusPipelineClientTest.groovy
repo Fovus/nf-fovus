@@ -159,14 +159,14 @@ class FovusPipelineClientTest extends Specification {
         given:
         def client = new CapturingClient()
         client.output = '{"pipelineId":"p-1","name":"x","status":"COMPLETED",' +
-                '"benchmark":{"benchmarkName":"rnaseq","qualifiedReference":"@workspace/rnaseq"}}'
+                '"benchmark":{"benchmarkName":"rnaseq","qualifiedReference":"@workspace/rnaseq:@workspace/default"}}'
 
         when:
         def pipeline = client.getPipeline(TEST_CONFIG, 'p-1')
 
         then:
         pipeline.benchmarkName == 'rnaseq'
-        pipeline.benchmarkReference == '@workspace/rnaseq'
+        pipeline.benchmarkReference == '@workspace/rnaseq:@workspace/default'
         pipeline.describeBenchmark() == '@workspace/rnaseq'
     }
 
@@ -189,15 +189,16 @@ class FovusPipelineClientTest extends Specification {
                    '{"pipelineId":"p-1","name":"x","status":"COMPLETED","benchmark":"rnaseq"}']
     }
 
-    def 'describeBenchmark should fall back from the reference to the name'() {
+    def 'describeBenchmark should name the benchmark of the reference without its preset, else the name'() {
         expect:
         new FovusPipeline('x', 'p-1', null, name, reference).describeBenchmark() == expected
 
         where:
-        name     | reference         | expected
-        'rnaseq' | '@workspace/rna'  | '@workspace/rna'
-        'rnaseq' | null              | 'rnaseq'
-        null     | null              | 'none'
+        name     | reference                            | expected
+        'rnaseq' | '@workspace/rna:@workspace/default'  | '@workspace/rna'
+        'rnaseq' | '@workspace/rna'                     | '@workspace/rna'
+        'rnaseq' | null                                 | 'rnaseq'
+        null     | null                                 | 'none'
     }
 
     def 'updatePipelineBenchmark should send only the pipeline ID and the benchmark'() {

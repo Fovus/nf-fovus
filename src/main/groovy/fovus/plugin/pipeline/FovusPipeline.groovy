@@ -33,7 +33,16 @@ class FovusPipeline {
     }
 
     String describeBenchmark() {
-        return benchmarkReference ?: benchmarkName ?: 'none'
+        return withoutPreset(benchmarkReference) ?: benchmarkName ?: 'none'
+    }
+
+    /**
+     * The benchmark part of a reference, such as {@code @workspace/rnaseq} of
+     * {@code @workspace/rnaseq:@workspace/default}; null for a blank reference.
+     */
+    static String withoutPreset(String reference) {
+        final benchmark = reference?.split(':', 2)?.first()?.trim()
+        return benchmark ?: null
     }
 
     String getName() {

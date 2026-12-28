@@ -135,26 +135,31 @@ class FovusPipelineCacheTest extends Specification {
         FovusPipelineCache.benchmarkToApply(pipeline, configured) == expected
 
         where:
-        benchmarkName | benchmarkReference   | configured           || expected
-        null          | null                 | null                 || null
-        null          | 'default/nextflow'   | null                 || null
-        'rnaseq'      | null                 | null                 || 'default/nextflow'
-        null          | null                 | 'rnaseq'             || 'rnaseq'
-        'RNAseq'      | null                 | 'rnaseq'             || null
-        ' rnaseq '    | null                 | 'rnaseq'             || null
-        'RNAseq'      | '@workspace/rnaseq'  | 'rnaseq'             || null
-        null          | '@workspace/rnaseq'  | '@WORKSPACE/rnaseq'  || null
-        'RNAseq'      | '@workspace/rnaseq'  | '@WORKSPACE/rnaseq'  || null
-        null          | '@workspace/rnaseq'  | 'rnaseq'             || 'rnaseq'
-        'rnaseq'      | null                 | 'star'               || 'star'
-        'RNAseq'      | null                 | '@WORKSPACE/rnaseq'  || '@WORKSPACE/rnaseq'
+        benchmarkName      | benchmarkReference                         | configured          || expected
+        null               | null                                       | null                || null
+        'default/nextflow' | '@fovus/default/nextflow:@fovus/default'   | null                || null
+        'rnaseq'           | null                                       | null                || 'default/nextflow'
+        null               | null                                       | 'rnaseq'            || 'rnaseq'
+        'RNAseq'           | null                                       | 'rnaseq'            || null
+        ' rnaseq '         | null                                       | 'rnaseq'            || null
+        'rnaseq'           | null                                       | '@workspace/rnaseq' || null
+        'rnaseq'           | '@workspace/rnaseq:@workspace/default'     | 'rnaseq'            || null
+        'rnaseq'           | '@workspace/rnaseq:@workspace/default'     | '@workspace/rnaseq' || null
+        'RNAseq'           | '@workspace/RNAseq:@personal/fast'         | '@WORKSPACE/rnaseq' || null
+        null               | '@workspace/rnaseq:@workspace/default'     | 'rnaseq'            || null
+        'rnaseq'           | '@workspace/rnaseq:@workspace/default'     | 'rnaseq:fast'       || null
+        'default/nextflow' | '@fovus/default/nextflow:@fovus/default'   | 'default/nextflow'  || null
+        'rnaseq'           | '@workspace/rnaseq:@workspace/default'     | '@fovus/rnaseq'     || '@fovus/rnaseq'
+        null               | '@workspace/rnaseq:@workspace/default'     | 'star'              || 'star'
+        'rnaseq'           | null                                       | 'star'              || 'star'
+        'rnaseq'           | '@fovus/default/nextflow:@fovus/default'   | null                || null
     }
 
     def 'getOrCreatePipelineId should update a reused pipeline whose benchmark changed once, before returning, and not again on a second call'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
         def oldBenchmarkPipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED,
-                                                     'rnaseq', '@workspace/rnaseq')
+                                                     'rnaseq', '@workspace/rnaseq:@workspace/default')
         FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
 
         when:
@@ -190,7 +195,7 @@ class FovusPipelineCacheTest extends Specification {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
         def oldBenchmarkPipeline = new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED,
-                                                     'rnaseq', '@workspace/rnaseq')
+                                                     'rnaseq', '@workspace/rnaseq:@workspace/default')
         FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
 
         when:
