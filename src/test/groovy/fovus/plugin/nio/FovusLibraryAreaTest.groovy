@@ -666,7 +666,7 @@ class FovusLibraryAreaTest extends Specification {
 
         then:
         def e = thrown(IllegalStateException)
-        e.message == FovusFileSystemProvider.NOT_ATTACHED_MESSAGE
+        e.message == FovusFileSystemProvider.LIBRARY_NOT_ATTACHED_MESSAGE
 
         where:
         route                                                     | check

@@ -81,6 +81,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     public static final String LIBRARY_READ_OUTSIDE_FOVUS_MESSAGE =
             "Fovus Library files can only be read inside Fovus. Tasks read them at /fovus-storage/library/.";
 
+    public static final String LIBRARY_NOT_ATTACHED_MESSAGE =
+            "Fovus Library files (fovus:///fovus-storage/library/...) can only be used in a run on the Fovus executor, after it has started.";
+
     final Map<String, FovusFileSystem> fileSystems = new HashMap<>();
 
     final LibraryMount libraryMount = new LibraryMount();
@@ -88,7 +91,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     /** Whether Nextflow runs on the Fovus pipeline host, where the Library is mounted; a test sets it. */
     boolean libraryMounted = FovusEnvironment.isHostedMode();
 
-    /** Direct mode only: set with the S3 client. */
+    /** Outside Fovus: set when the run starts, in either storage mode. */
     private volatile LibraryListing libraryListing;
 
     /** Direct mode only: set once storage credentials exist, and shared by every area. */
@@ -104,9 +107,18 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         this.storage = new S3Storage(client);
     }
 
-    /** Direct mode: list the Library through Fovus, since Nextflow runs outside Fovus. */
+    /** List the Library through Fovus, since Nextflow runs outside Fovus. */
     public void attachLibraryLister(LibraryLister lister) {
         this.libraryListing = new LibraryListing(lister);
+    }
+
+    /** The provider Nextflow resolves {@code fovus://} paths with, which the plugin installs when it starts. */
+    public static FovusFileSystemProvider installed() {
+        final FileSystemProvider provider = FileHelper.getProviderFor("fovus");
+        if (!(provider instanceof FovusFileSystemProvider)) {
+            throw new IllegalStateException("The Fovus file system provider is not installed");
+        }
+        return (FovusFileSystemProvider) provider;
     }
 
     /** Direct mode: whether an S3 client is already attached (by the trace observer, or the executor). */
@@ -125,7 +137,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     private LibraryListing libraryListing() {
         final LibraryListing attached = libraryListing;
         if (attached == null) {
-            throw new IllegalStateException(NOT_ATTACHED_MESSAGE);
+            throw new IllegalStateException(LIBRARY_NOT_ATTACHED_MESSAGE);
         }
         return attached;
     }

@@ -1,5 +1,6 @@
 package fovus.plugin.observers
 
+import fovus.plugin.nio.FovusFileSystemProvider
 import fovus.plugin.nio.FovusPath
 import fovus.plugin.nio.LibraryLister
 import fovus.plugin.nio.S3Storage
@@ -22,6 +23,7 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest
 import spock.lang.Specification
 import spock.lang.Unroll
 
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.function.Function
 
@@ -62,6 +64,48 @@ class FovusTraceObserverDirectModeTest extends Specification {
         'mount mode hosted'       | Path.of('/fovus-storage/pipelines')                                 | true
         'hosted fovus:// workDir' | StorageTestSupport.fileSystem().getPath('/fovus-storage/pipelines') | true
         'missing workDir'         | null                                                                | false
+    }
+
+    def 'a mount-mode run outside Fovus should list the Library from flow creation'() {
+        given:
+        def provider = new FovusFileSystemProvider()
+        provider.libraryMounted = false
+        FileHelper.providersMap['fovus'] = provider
+        def lister = { String folder -> '[{"name": "ref.fa", "relativePath": "ref.fa", "type": "file", "size": 4, "lastModified": "2026-11-30T08:15:00Z"}]' } as LibraryLister
+
+        when:
+        FovusTraceObserver.attachMountModeLibraryListing(Path.of('/home/me/fovus-storage/pipelines'), false, lister)
+
+        then:
+        Files.size(FileHelper.asPath(URI.create('fovus:///fovus-storage/library/shared/ref.fa'))) == 4
+
+        cleanup:
+        FileHelper.providersMap.remove('fovus')
+    }
+
+    def 'a #kind run should not get a Library listing at flow creation'() {
+        given:
+        def provider = new FovusFileSystemProvider()
+        provider.libraryMounted = false
+        FileHelper.providersMap['fovus'] = provider
+        def lister = Mock(LibraryLister)
+
+        when:
+        FovusTraceObserver.attachMountModeLibraryListing(workDir, hosted, lister)
+        Files.exists(FileHelper.asPath(URI.create('fovus:///fovus-storage/library/shared/ref.fa')))
+
+        then:
+        def e = thrown(IllegalStateException)
+        e.message == FovusFileSystemProvider.LIBRARY_NOT_ATTACHED_MESSAGE
+        0 * lister._
+
+        cleanup:
+        FileHelper.providersMap.remove('fovus')
+
+        where:
+        kind                        | workDir                                                              | hosted
+        'Fovus-hosted'              | Path.of('/fovus-storage/pipelines')                                  | true
+        'direct-mode'               | StorageTestSupport.fileSystem().getPath('/fovus-storage/pipelines')  | false
     }
 
     def 'a work dir the factory rejects should fail the flow creation'() {
