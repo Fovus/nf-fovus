@@ -47,7 +47,7 @@ class FovusCliVersionTest extends Specification {
 
     def 'requireMinimum should reject a CLI older than the minimum, naming both versions, the path and the upgrade command, and again on a second call without starting the CLI'() {
         given:
-        def config = FakeFovusCli.printing(tempDir, 'fovus, version 2.0.74')
+        def config = FakeFovusCli.printing(tempDir, 'fovus, version 2.0.77')
         def client = new CountingClient()
 
         when:
@@ -55,8 +55,8 @@ class FovusCliVersionTest extends Specification {
 
         then:
         def first = thrown(RuntimeException)
-        first.message.contains('2.0.74')
-        first.message.contains('2.0.77')
+        first.message.contains('version 2.0.77')
+        first.message.contains('2.0.78 or later')
         first.message.contains(config.cliPath)
         first.message.contains('pip install --upgrade fovus')
 
@@ -82,7 +82,7 @@ class FovusCliVersionTest extends Specification {
         client.starts == 1
 
         where:
-        output << ['fovus, version 2.0.77', 'fovus, version 2.1.0', 'fovus, version 200.0.0.dev']
+        output << ['fovus, version 2.0.78', 'fovus, version 2.1.0', 'fovus, version 200.0.0.dev']
     }
 
     def 'requireMinimum should warn once and return when the CLI version cannot be read: #description'() {

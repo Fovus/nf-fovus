@@ -15,7 +15,8 @@ import java.util.regex.Matcher
 @CompileStatic
 @Slf4j
 class FovusCliVersion {
-    static final String MINIMUM_CLI_VERSION = '2.0.77'
+    // The first release with pipeline benchmarks: pipeline create --json, --benchmark and --process
+    static final String MINIMUM_CLI_VERSION = '2.0.78'
 
     private static final String UNREADABLE = ''
 
