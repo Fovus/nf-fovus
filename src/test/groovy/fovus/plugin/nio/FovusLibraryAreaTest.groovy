@@ -23,7 +23,7 @@ import java.nio.file.attribute.BasicFileAttributes
 /** The library/ area of Fovus storage: accepted as a path, read through the mount, and never written. */
 class FovusLibraryAreaTest extends Specification {
 
-    static final String LIBRARY_READ_ONLY = 'Fovus storage library/ is read-only'
+    static final String LIBRARY_READ_ONLY = 'The Fovus Library is read-only.'
     static final String MOUNT_MESSAGE = 'read through the Fovus storage mount'
 
     @TempDir
@@ -111,6 +111,15 @@ class FovusLibraryAreaTest extends Specification {
         'delete'                       | { Path inLibrary, Path inFiles, Path onDisk -> Files.delete(inLibrary) }
         'delete of the area root'      | { Path inLibrary, Path inFiles, Path onDisk -> Files.delete(inLibrary.fileSystem.getPath('/fovus-storage/library')) }
         'move source, the area root'   | { Path inLibrary, Path inFiles, Path onDisk -> Files.move(inLibrary.fileSystem.getPath('/fovus-storage/library'), inFiles) }
+    }
+
+    def 'a refused write should carry the exact read-only message'() {
+        when:
+        Files.newOutputStream(fovus('library/shared/ref.fa'))
+
+        then:
+        def e = thrown(AccessDeniedException)
+        e.reason == LIBRARY_READ_ONLY
     }
 
     def 'a write to library/ should be refused before an S3 client is attached'() {

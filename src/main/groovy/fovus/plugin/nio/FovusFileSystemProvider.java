@@ -74,7 +74,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             "Fovus storage paths (fovus://) can only be used in direct mode (workDir = 'fovus:///fovus-storage/pipelines'), "
             + "after the Fovus executor has started. With a Fovus storage mount, use the mounted path instead.";
 
-    private static final String LIBRARY_READ_ONLY_MESSAGE = "Fovus storage library/ is read-only";
+    private static final String LIBRARY_READ_ONLY_MESSAGE = "The Fovus Library is read-only.";
 
     final Map<String, FovusFileSystem> fileSystems = new HashMap<>();
 
