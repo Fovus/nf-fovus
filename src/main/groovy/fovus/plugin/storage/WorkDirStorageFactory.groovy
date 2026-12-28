@@ -40,6 +40,6 @@ class WorkDirStorageFactory {
             throw new AbortOperationException(
                     "[FOVUS] In direct mode, workDir must be ${DIRECT_MODE_WORK_DIR}. Current work directory: ${workDir.toUri()}".toString())
         }
-        return new DirectWorkDirStorage(workDir, new CliS3Connector(config))
+        return new DirectWorkDirStorage(workDir, new CliS3Connector(config), new CliLibraryLister(config))
     }
 }

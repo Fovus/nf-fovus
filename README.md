@@ -190,8 +190,8 @@ fovus {
 or on the command line: `nextflow run main.nf -w fovus:///fovus-storage/pipelines`.
 
 In direct mode the plugin reads and writes the pipeline's work directory with the AWS S3 SDK, using
-short-lived credentials it gets from the Fovus CLI. Nothing is mounted except for Library inputs, and
-compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount mode.
+short-lived credentials it gets from the Fovus CLI. Nothing is mounted, and compute nodes see the same
+files at `/fovus-storage/pipelines/...` as in mount mode.
 
 - It needs a Fovus CLI that provides storage credentials. If yours is too old, the run stops and asks
   you to run `pip install --upgrade fovus`.
@@ -200,11 +200,19 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
 - Local and remote (`http`, `s3://`) inputs are uploaded into the pipeline's work directory. Inputs
   already in Fovus storage are read in place, not copied: `fovus:///fovus-storage/files/...` (your files)
   and `fovus:///fovus-storage/jobs/<jobId>/...` (the outputs of your jobs). Globs work on them.
-- Library inputs, `fovus:///fovus-storage/library/...`, are also read in place, but through the mount: they
-  need `fovus storage mount` on the machine running Nextflow, at the default `/fovus-storage` (run it
-  with no `--mount-storage-path`), the one exception to running without mounting. Without it, a run
-  that names a Library input stops and says so. `library/` is read-only like `jobs/`: nothing can be written to it, though a Library
-  file can be copied or published into `files/`.
+- Fovus Library inputs, `fovus:///fovus-storage/library/...`, are never read on your machine. The plugin
+  gets whether they exist, their size and their date with `fovus storage list` (globs work), and tasks
+  read them at `/fovus-storage/library/...` on the compute node. This needs a Fovus CLI that lists the
+  Library; upgrade it with `pip install --upgrade fovus`. A workflow step that reads a Library file's
+  content on your machine, such as `.text`, `splitCsv`, or a copy to a local folder or to `files/`,
+  fails with this message, so read or copy the file in a task instead:
+
+  ```
+  Fovus Library files can only be read inside Fovus. Tasks read them at /fovus-storage/library/.
+  ```
+
+  The Library is read-only like `jobs/`: writing to it fails with "The Fovus Library is read-only."
+  Pipelines that run on the Fovus pipeline host are not affected: the Library is mounted there.
 - `publishDir` can target a local folder or Fovus storage `files/`, for example
   `publishDir 'fovus:///fovus-storage/files/results'`. `jobs/` is read-only: publishing there fails with
   "Fovus storage jobs/ is read-only".

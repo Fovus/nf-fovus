@@ -1,6 +1,7 @@
 package fovus.plugin.observers
 
 import fovus.plugin.nio.FovusPath
+import fovus.plugin.nio.LibraryLister
 import fovus.plugin.nio.S3Storage
 import fovus.plugin.nio.StorageTestSupport
 import fovus.plugin.s3.FovusS3Client
@@ -28,7 +29,7 @@ import java.util.function.Function
 class FovusTraceObserverDirectModeTest extends Specification {
 
     private static Function<Path, WorkDirStorage> factoryOf(S3Connector connector) {
-        return { Path workDir -> new DirectWorkDirStorage((FovusPath) workDir, connector) } as Function<Path, WorkDirStorage>
+        return { Path workDir -> new DirectWorkDirStorage((FovusPath) workDir, connector, { String folder -> '[]' } as LibraryLister) } as Function<Path, WorkDirStorage>
     }
 
     def 'a fovus:// work dir should get its S3 client when the flow is created'() {
