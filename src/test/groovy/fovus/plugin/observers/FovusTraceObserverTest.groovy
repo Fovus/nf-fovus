@@ -5,6 +5,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import fovus.plugin.FovusConfig
 import fovus.plugin.FovusExecutor
+import fovus.plugin.job.FovusJobClient
 import fovus.plugin.pipeline.FovusPipeline
 import fovus.plugin.pipeline.FovusPipelineClient
 import fovus.plugin.pipeline.FovusPipelineStatus
@@ -390,7 +391,7 @@ class FovusTraceObserverTest extends Specification {
     def 'onFlowBegin should pre-configure only the Fovus processes once, before setting RUNNING'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
         observer.onProcessCreate(fovusProcess('alignReads', [benchmarkingProfileName: 'A']))
         observer.onProcessCreate(processOn('localStep', [benchmarkingProfileName: 'B'], Mock(Executor)))
 
@@ -409,7 +410,7 @@ class FovusTraceObserverTest extends Specification {
     def 'onFlowBegin should send one configuration per process even when their ext is identical'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
         observer.onProcessCreate(fovusProcess('alignReads', [benchmarkingProfileName: 'A']))
         observer.onProcessCreate(fovusProcess('callVariants', [benchmarkingProfileName: 'A']))
 
@@ -427,7 +428,7 @@ class FovusTraceObserverTest extends Specification {
     def 'onFlowBegin should not pre-configure again when it fires a second time'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
 
         when:
         observer.onFlowBegin()
@@ -441,7 +442,7 @@ class FovusTraceObserverTest extends Specification {
     def 'onFlowBegin should send a configuration for a process that declares no benchmark'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
         observer.onProcessCreate(fovusProcess('alignReads', [maxvCpu: 8]))
 
         when:
@@ -455,7 +456,7 @@ class FovusTraceObserverTest extends Specification {
 
     def 'onProcessCreate should record the processes whose benchmark was left out and warn once for each'() {
         given:
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient), Stub(FovusJobClient))
 
         when:
         observer.onProcessCreate(fovusProcess('star-align', [benchmark: { meta.tool }]))
@@ -470,7 +471,7 @@ class FovusTraceObserverTest extends Specification {
 
     def 'onProcessCreate should record a process whose benchmark is not text'() {
         given:
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient), Stub(FovusJobClient))
 
         when:
         observer.onProcessCreate(fovusProcess('star-align', [benchmarkingProfileName: 42]))
@@ -485,7 +486,7 @@ class FovusTraceObserverTest extends Specification {
 
     def 'onProcessCreate should record nothing when a process sets a text benchmark or none'() {
         given:
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient), Stub(FovusJobClient))
 
         when:
         observer.onProcessCreate(fovusProcess('fastqc', [benchmark: 'fastqc-profile']))
@@ -500,7 +501,7 @@ class FovusTraceObserverTest extends Specification {
         def config = new FovusConfig([pipelineName: 'test-pipeline'] + fovusSettings)
         def pipelineClient = Mock(FovusPipelineClient)
         pipelineClient.getPipeline() >> TEST_PIPELINE
-        def observer = new FovusTraceObserver(Mock(Session), config, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), config, pipelineClient, Stub(FovusJobClient))
         extByProcess.each { name, ext -> observer.onProcessCreate(fovusProcess(name, ext)) }
         warnings.list.clear()
 
@@ -547,7 +548,7 @@ class FovusTraceObserverTest extends Specification {
 
     def 'onProcessCreate should not record a process whose benchmark is resolved when its profile name is left out'() {
         given:
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient), Stub(FovusJobClient))
 
         when:
         observer.onProcessCreate(fovusProcess('star-align', [benchmark: 'star-align', benchmarkingProfileName: { meta.tool }]))
@@ -567,10 +568,61 @@ class FovusTraceObserverTest extends Specification {
         FovusTraceObserver.parseExtensionObject([benchmark: '  ', benchmarkingProfileName: 'Default CPU'], 'p').benchmarkingProfileName == 'Default CPU'
     }
 
+    private FovusTraceObserver observerOf(Session session, FovusPipelineClient pipelineClient, FovusJobClient jobClient,
+                                          Map<String, Map> extByProcess) {
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient, jobClient)
+        extByProcess.each { name, ext -> observer.onProcessCreate(fovusProcess(name, ext)) }
+        return observer
+    }
+
+    def 'onFlowBegin should stop the run before the pre-configuration when Fovus has no benchmark for its unnamed processes'() {
+        given:
+        def session = Mock(Session)
+        def jobClient = Mock(FovusJobClient)
+        def pipelineClient = Mock(FovusPipelineClient) { getPipeline() >> TEST_PIPELINE }
+        def observer = observerOf(session, pipelineClient, jobClient,
+                ['align': [benchmark: 'star-align'], 'trim': [:], 'QC:FASTQC': [benchmarkingProfileName: 'Default']])
+
+        when:
+        observer.onFlowBegin()
+
+        then: 'one lookup answers for the whole pipeline'
+        1 * jobClient.getDefaultJobConfig(null, 'p-123', _) >> '{}\n'
+        1 * session.abort({ Throwable cause ->
+            cause.message.contains('No benchmark is set for QC:FASTQC, trim.') && cause.message.contains('fovus.benchmark')
+        })
+        0 * pipelineClient.preConfigResources(*_)
+        0 * pipelineClient.updatePipelineStatus(*_)
+    }
+
+    def 'onFlowBegin should start the run when #description'() {
+        given:
+        def session = Mock(Session)
+        def jobClient = Mock(FovusJobClient)
+        def pipelineClient = Mock(FovusPipelineClient) { getPipeline() >> TEST_PIPELINE }
+        def observer = observerOf(session, pipelineClient, jobClient, extByProcess)
+
+        when:
+        observer.onFlowBegin()
+
+        then:
+        lookups * jobClient.getDefaultJobConfig(null, 'p-123', _) >> reply
+        0 * session.abort(*_)
+        1 * pipelineClient.updatePipelineStatus(TEST_CONFIG, TEST_PIPELINE, FovusPipelineStatus.RUNNING, _)
+
+        where:
+        description                                        | extByProcess                                      | reply                       | lookups
+        'the pipeline has a benchmark'                     | ['trim': [:]]                                     | '{"benchmark": "a/base"}\n' | 1
+        'every process names a benchmark'                  | ['trim': [benchmark: 'a'], 'qc': [benchmark: 'b']] | '{}\n'                      | 0
+        'the lookup fails'                                 | ['trim': [:]]                                     | null                        | 1
+        'the only unnamed benchmark resolves with the job' | ['trim': [benchmark: { meta.tool }]]              | '{}\n'                      | 0
+        'the job config file cannot be read'               | ['trim': [jobConfigFile: '/no/such/file.json']]   | '{}\n'                      | 0
+    }
+
     def 'onFlowBegin should keep going when the pre-configuration fails'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
         pipelineClient.preConfigResources(*_) >> { throw new IllegalStateException('cli down') }
 
         when:
@@ -589,7 +641,7 @@ class FovusTraceObserverTest extends Specification {
             getExecutor() >> Mock(FovusExecutor)
             createTaskPreview() >> { throw new IllegalStateException('no preview') }
         }
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient))
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, Mock(FovusPipelineClient), Stub(FovusJobClient))
 
         when:
         observer.onProcessCreate(process)

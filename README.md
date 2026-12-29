@@ -9,9 +9,14 @@ fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
     pipelineName = 'my-pipeline'                // required
     projectName  = 'my-project'                 // optional
-    benchmark = 'acme/rnaseq'  // optional: the pipeline benchmark
+    benchmark = 'acme/rnaseq'  // the pipeline benchmark, needed unless every process names its own
 }
 ```
+
+Every process needs a benchmark: set `fovus.benchmark` for the whole pipeline, or `ext.benchmark` on
+each process. When a process has neither, the run stops before its first job and names the processes.
+`Default` counts as no benchmark. A pipeline that already has a benchmark on Fovus, such as a
+Fovus-hosted one, needs neither.
 
 `benchmark` is a pipeline benchmark reference: a name, an alias, or `default/nextflow`. The plugin
 sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin needs the `fovus` CLI
@@ -19,22 +24,21 @@ sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin need
 older one.
 
 A rerun that reuses a pipeline already on Fovus, with a `benchmark` that differs from the pipeline's
-current benchmark, updates the pipeline's benchmark before its first job starts. Unset means
-`default/nextflow`. The rerun keeps its work folder and its `-resume` cache: tasks already cached keep
-their old results, and only the tasks that run again use the new benchmark. If the update fails, the
+current benchmark, updates the pipeline's benchmark before its first job starts. Removing `benchmark`
+from the config puts a reused pipeline back on `default/nextflow`. The rerun keeps its work folder and
+its `-resume` cache: tasks already cached keep their old results, and only the tasks that run again use
+the new benchmark. If the update fails, the
 run stops before any job is sent. To go on, either set `fovus.pipelineName` to a new name, which
 creates a new pipeline, or set `fovus.benchmark` to the old benchmark, or remove `fovus.benchmark` if
 the pipeline had none. Two runs that use the same pipeline name at the same time share that pipeline,
 so one of them can switch the benchmark the other is using.
 
 Fovus picks each process's benchmark in this order: the process's `ext.benchmark`, then the process
-map entry for the process's name, then the baseline, and `default/cpu` for a pipeline with no
-benchmark. `ext.benchmark` used to be called `ext.benchmarkingProfileName`, which still works; when
-both are set, `ext.benchmark` wins.
+map entry for the process's name, then the baseline. `ext.benchmark` used to be called
+`ext.benchmarkingProfileName`, which still works; when both are set, `ext.benchmark` wins.
 
-When neither the process nor the pipeline names a benchmark, the job settings that the process does not
-set come from the workspace's default job config. When the default config of a benchmark has no
-time-to-cost priority ratio, the plugin uses `0.5/0.5`, the default of Fovus.
+When the default config of a benchmark has no time-to-cost priority ratio, the plugin uses `0.5/0.5`,
+the default of Fovus.
 
 A top-level `process { ext.benchmark = ... }` applies to every process. It bypasses the pipeline
 benchmark for all of them, so neither the process map nor the baseline is used. The plugin logs a

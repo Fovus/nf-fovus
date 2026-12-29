@@ -148,7 +148,9 @@ class FovusPipelineCacheTest extends Specification {
         'RNAseq'           | '@workspace/RNAseq:@personal/fast'         | '@WORKSPACE/rnaseq' || null
         null               | '@workspace/rnaseq:@workspace/default'     | 'rnaseq'            || null
         'rnaseq'           | '@workspace/rnaseq:@workspace/default'     | 'rnaseq:fast'       || null
-        'default/nextflow' | '@fovus/default/nextflow:@fovus/default'   | 'default/nextflow'  || null
+        // Fovus reports default/nextflow also for a pipeline that never named one, so naming it is always sent
+        'default/nextflow' | '@fovus/default/nextflow:@fovus/default'   | 'default/nextflow'  || 'default/nextflow'
+        'default/nextflow' | null                                       | '@fovus/default/nextflow' || '@fovus/default/nextflow'
         'rnaseq'           | '@workspace/rnaseq:@workspace/default'     | '@fovus/rnaseq'     || '@fovus/rnaseq'
         null               | '@workspace/rnaseq:@workspace/default'     | 'star'              || 'star'
         'rnaseq'           | null                                       | 'star'              || 'star'
@@ -224,6 +226,32 @@ class FovusPipelineCacheTest extends Specification {
         0 * pipelineClient.setPipeline(_, _)
         def second = thrown(RuntimeException)
         second.message == first.message
+    }
+
+    def 'getOrCreatePipelineId should name default/nextflow again without reporting a change, and only advise a new name when that fails'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: 'default/nextflow'])
+        def pipelineClient = Mock(FovusPipelineClient)
+        pipelineClient.getPipeline(config, 'p-cached') >> new FovusPipeline('test-pipeline', 'p-cached',
+                FovusPipelineStatus.FAILED, 'default/nextflow', '@fovus/default/nextflow:@fovus/default')
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.updatePipelineBenchmark(config, 'p-cached', 'default/nextflow') >> {
+            throw new RuntimeException('2 jobs are not finished')
+        }
+        def error = thrown(RuntimeException)
+        error.message.endsWith('2 jobs are not finished. To run anyway, set fovus.pipelineName to a new name.')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.updatePipelineBenchmark(config, 'p-cached', 'default/nextflow')
+        log.list.findAll { it.level == Level.INFO }.isEmpty()
     }
 
     def 'getOrCreatePipelineId should tell the user to remove fovus.benchmark when the update of a pipeline with no benchmark fails'() {

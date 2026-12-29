@@ -4,11 +4,13 @@ import groovy.transform.CompileStatic
 import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
 import nextflow.Session
+import nextflow.exception.AbortOperationException
 import nextflow.processor.TaskProcessor
 import fovus.plugin.FovusConfig
 import fovus.plugin.FovusExecutor
 import fovus.plugin.FovusPipelineCache
 import fovus.plugin.FovusUtil
+import fovus.plugin.job.FovusJobClient
 import fovus.plugin.job.FovusJobConfig
 import fovus.plugin.job.FovusJobConfigBuilder
 import fovus.plugin.pipeline.FovusPipeline
@@ -34,6 +36,7 @@ class FovusTraceObserver implements TraceObserverV2 {
     private final Session session
     private final FovusConfig fovusConfig
     private final FovusPipelineClient pipelineClient
+    private final FovusJobClient jobClient
     private volatile boolean hasFlowError = false
     private volatile TaskEvent lastFlowErrorEvent
     // session.abort() can cause onFlowComplete to fire from two threads concurrently;
@@ -43,20 +46,23 @@ class FovusTraceObserver implements TraceObserverV2 {
     private final Map<String, ResourceConfiguration> resourceConfigurations = new ConcurrentHashMap<>()
     @PackageScope
     final Set<String> unresolvedBenchmarkProcesses = ConcurrentHashMap.newKeySet()
+    private final Set<String> unnamedBenchmarkProcesses = ConcurrentHashMap.newKeySet()
 
     FovusTraceObserver(Session session) {
-        this(
-                session,
-                FovusConfig.fromSession(session),
-                new FovusPipelineClient()
-        )
+        this(session, FovusConfig.fromSession(session))
+    }
+
+    private FovusTraceObserver(Session session, FovusConfig fovusConfig) {
+        this(session, fovusConfig, new FovusPipelineClient(), new FovusJobClient(fovusConfig))
     }
 
     @PackageScope
-    FovusTraceObserver(Session session, FovusConfig fovusConfig, FovusPipelineClient pipelineClient) {
+    FovusTraceObserver(Session session, FovusConfig fovusConfig, FovusPipelineClient pipelineClient,
+                       FovusJobClient jobClient) {
         this.session = session
         this.fovusConfig = fovusConfig
         this.pipelineClient = pipelineClient
+        this.jobClient = jobClient
     }
 
     @Override
@@ -102,6 +108,9 @@ class FovusTraceObserver implements TraceObserverV2 {
 
             if (benchmarkKeyOf(ext, leftOutKeys) in leftOutKeys) {
                 unresolvedBenchmarkProcesses.add(process.getName())
+            } else if (!('jobConfigFile' in leftOutKeys)
+                    && !FovusJobConfig.namesBenchmark(ext, process.createTaskPreview().getConfig())) {
+                unnamedBenchmarkProcesses.add(process.getName())
             }
         } catch (Exception e) {
             log.warn "[FOVUS] Cannot read the resource configuration of process ${process?.getName()}: ${e.message}"
@@ -113,9 +122,28 @@ class FovusTraceObserver implements TraceObserverV2 {
         hasFlowError = false
         lastFlowErrorEvent = null
         final pipeline = pipelineClient.getPipeline()
+        if (stopWhenNoBenchmarkIsSet(pipeline)) return
         sendPreConfigOnce(pipeline)
         pipelineClient.updatePipelineStatus(fovusConfig, pipeline, FovusPipelineStatus.RUNNING,
                                             session?.getCommandLine())
+    }
+
+    /**
+     * Stops the run before its first job when a process names no benchmark and its pipeline has none either. Only
+     * Fovus knows the benchmark of a reused or Fovus-hosted pipeline, and its answer is the same for every unnamed
+     * process, so one lookup is enough. Nextflow swallows an exception of an observer, hence the abort.
+     */
+    private boolean stopWhenNoBenchmarkIsSet(FovusPipeline pipeline) {
+        if (unnamedBenchmarkProcesses.isEmpty()) return false
+
+        final processNames = unnamedBenchmarkProcesses.sort()
+        final defaultConfig = jobClient.getDefaultJobConfig(null, pipeline.getPipelineId(), processNames.first())
+        if (!FovusJobConfig.isEmptyConfig(defaultConfig)) return false
+
+        final message = FovusJobConfig.missingBenchmarkMessage(processNames)
+        log.error message
+        session.abort(new AbortOperationException(message))
+        return true
     }
 
     /**

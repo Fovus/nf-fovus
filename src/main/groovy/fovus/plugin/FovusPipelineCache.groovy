@@ -78,7 +78,10 @@ class FovusPipelineCache {
         if (!pipelineHasBenchmark) {
             return target
         }
-        return isSameBenchmark(target, pipeline) ? null : target
+        // Fovus reports default/nextflow for a pipeline that never named a benchmark too, but gives its processes
+        // no benchmark until the pipeline names one. Naming it again changes nothing.
+        final isDefaultNamed = configured && scopeAndName(configured)?.name == DEFAULT_PIPELINE_BENCHMARK
+        return isSameBenchmark(target, pipeline) && !isDefaultNamed ? null : target
     }
 
     // Fovus keeps a pipeline's preset when only the preset changes, so presets are not compared. A scope
@@ -121,17 +124,21 @@ class FovusPipelineCache {
             return
         }
         final oldBenchmark = pipeline.describeBenchmark()
+        final isChange = !isSameBenchmark(target, pipeline)
         // With no old benchmark, describeBenchmark() gives `none`, which is not a benchmark the update accepts.
-        final keepOldBenchmarkAdvice = hasBenchmark(pipeline) ? "set fovus.benchmark to ${oldBenchmark}" : 'remove fovus.benchmark'
+        final keepOldBenchmarkAdvice = !isChange ? ''
+                : hasBenchmark(pipeline) ? ", or set fovus.benchmark to ${oldBenchmark}" : ', or remove fovus.benchmark'
         try {
             pipelineClient.updatePipelineBenchmark(fovusConfig, pipelineId, target)
         } catch (Exception e) {
             throw new RuntimeException("[FOVUS] Cannot change the benchmark of pipeline ${pipelineName} (${pipelineId}) " +
                     "from ${oldBenchmark} to ${target}: ${e.message?.trim()}. To run anyway, set fovus.pipelineName " +
-                    "to a new name, or ${keepOldBenchmarkAdvice}.", e)
+                    "to a new name${keepOldBenchmarkAdvice}.", e)
         }
         APPLIED_BENCHMARK_BY_PIPELINE_ID.put(pipelineId, target)
-        log.info "[FOVUS] Pipeline ${pipelineName}: benchmark changed from ${oldBenchmark} to ${target}"
+        if (isChange) {
+            log.info "[FOVUS] Pipeline ${pipelineName}: benchmark changed from ${oldBenchmark} to ${target}"
+        }
     }
 
     @PackageScope

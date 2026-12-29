@@ -306,31 +306,26 @@ class FovusJobConfigTest extends Specification {
         !payload(config).constraints.jobConstraints.containsKey('benchmarkingProfileName')
     }
 
-    def 'a process with no benchmark should fall back to the workspace default config when Fovus returns an empty one, and still send no benchmark'() {
+    def 'a process should stop with a clear error when #description and its pipeline has no benchmark'() {
         given:
         final jobClient = Mock(FovusJobClient)
 
         when:
-        final config = new FovusJobConfig(jobClient, taskWith([:]), 'p-1', 'RNASEQ:ALIGN')
+        new FovusJobConfig(jobClient, taskWith(taskConfig), 'p-1', 'RNASEQ:ALIGN')
 
         then:
-        1 * jobClient.getDefaultJobConfig(null, 'p-1', 'RNASEQ:ALIGN') >> '{}\n'
-        1 * jobClient.getDefaultJobConfig('Default', null, null) >> EXPORTED_DEFAULT_CONFIG
-        payload(config).constraints.jobConstraints.supportedCpuArchitectures == ['x86-64']
-        !payload(config).constraints.jobConstraints.containsKey('benchmarkingProfileName')
-    }
+        1 * jobClient.getDefaultJobConfig(requestedName, 'p-1', 'RNASEQ:ALIGN') >> '{}\n'
+        0 * jobClient.getDefaultJobConfig(*_)
+        final error = thrown(Error)
+        error.message.contains('No benchmark is set for RNASEQ:ALIGN')
+        error.message.contains('fovus.benchmark')
+        error.message.contains('ext.benchmark')
 
-    def 'a process that names Default should fall back to the workspace default config when Fovus returns an empty one'() {
-        given:
-        final jobClient = Mock(FovusJobClient)
-
-        when:
-        final config = new FovusJobConfig(jobClient, taskWith([ext: [benchmarkingProfileName: 'Default']]), 'p-1', 'RNASEQ:ALIGN')
-
-        then:
-        1 * jobClient.getDefaultJobConfig('Default', 'p-1', 'RNASEQ:ALIGN') >> '{}\n'
-        1 * jobClient.getDefaultJobConfig('Default', null, null) >> EXPORTED_DEFAULT_CONFIG
-        payload(config).constraints.jobConstraints.benchmarkingProfileName == 'Default'
+        where:
+        description               | taskConfig                                  | requestedName
+        'it names no benchmark'   | [:]                                         | null
+        'its benchmark is blank'  | [ext: [benchmarkingProfileName: ' ']]       | null
+        'it names Default'        | [ext: [benchmarkingProfileName: 'Default']] | 'Default'
     }
 
     def 'a named benchmark with an empty default config should stop with a clear error, not use the workspace default'() {
@@ -393,6 +388,30 @@ class FovusJobConfigTest extends Specification {
 
         expect:
         payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'from-file'
+    }
+
+    def 'namesBenchmark should be #expected for #description'() {
+        given:
+        final jobConfigFile = workDir.resolve('job_config.json')
+        jobConfigFile.text = fileJson
+        final ext = new LinkedHashMap<String, Object>(settings.ext as Map)
+        if (ext.jobConfigFile) ext.jobConfigFile = jobConfigFile.toString()
+
+        expect:
+        FovusJobConfig.namesBenchmark(ext, new TaskConfig(settings)) == expected
+
+        where:
+        description                               | settings                                           | fileJson                                                                   || expected
+        'no setting'                              | [ext: [:]]                                         | '{}'                                                                       || false
+        'other settings only'                     | [ext: [maxvCpu: 2]]                                | '{}'                                                                       || false
+        'a blank benchmark'                       | [ext: [benchmark: ' ']]                            | '{}'                                                                       || false
+        'Default'                                 | [ext: [benchmarkingProfileName: 'Default']]        | '{}'                                                                       || false
+        'Default CPU'                             | [ext: [benchmarkingProfileName: 'Default CPU']]    | '{}'                                                                       || true
+        'ext.benchmark'                           | [ext: [benchmark: 'star-align']]                   | '{}'                                                                       || true
+        'the task config benchmarkingProfileName' | [ext: [:], benchmarkingProfileName: 'star-align']  | '{}'                                                                       || true
+        'a job config file with a benchmark'      | [ext: [jobConfigFile: true]]                       | '{"benchmark": "star-align"}'                                              || true
+        'an older job config file'                | [ext: [jobConfigFile: true]]                       | '{"constraints": {"jobConstraints": {"benchmarkingProfileName": "star"}}}' || true
+        'a job config file with no benchmark'     | [ext: [jobConfigFile: true]]                       | '{}'                                                                       || false
     }
 
     private String fileJobConstraintBenchmark = ''

@@ -50,8 +50,8 @@ class FovusJobConfig {
     /** A storage connector name: letters, digits and hyphens only. */
     private static final Pattern STORAGE_CONNECTOR_NAME = Pattern.compile('^[a-zA-Z0-9-]+$')
 
-    /** The name Fovus keeps the workspace's own default job config under. */
-    private static final String WORKSPACE_DEFAULT_CONFIG_NAME = 'Default'
+    /** Fovus reads this benchmark name as no name at all. */
+    private static final String UNNAMED_BENCHMARK = 'Default'
 
     private final TaskRun task
 
@@ -109,11 +109,8 @@ class FovusJobConfig {
         } else {
             def defaultConfigFromBenchmarkName = jobClient.getDefaultJobConfig(explicitName as String, pipelineId, processName)
 
-            if ((!explicitName || explicitName == WORKSPACE_DEFAULT_CONFIG_NAME) && isEmptyConfig(defaultConfigFromBenchmarkName)) {
-                // Fovus has no config for a process when neither it nor the pipeline names a benchmark, and it reads
-                // `Default` as no name. The workspace default only fills in the job settings: it never becomes the
-                // job's benchmark.
-                defaultConfigFromBenchmarkName = jobClient.getDefaultJobConfig(WORKSPACE_DEFAULT_CONFIG_NAME, null, null)
+            if (isUnnamed(explicitName) && isEmptyConfig(defaultConfigFromBenchmarkName)) {
+                throw new Error(missingBenchmarkMessage([processName]))
             }
 
             if (!defaultConfigFromBenchmarkName || isEmptyConfig(defaultConfigFromBenchmarkName)) {
@@ -139,12 +136,29 @@ class FovusJobConfig {
     @PackageScope
     static Object explicitBenchmarkName(Map<String, Object> extension, TaskConfig config) {
         if (!isBlank(extension?.benchmark)) return extension.benchmark
-        if (extension?.benchmarkingProfileName != null) return extension.benchmarkingProfileName
+        if (!isBlank(extension?.benchmarkingProfileName)) return extension.benchmarkingProfileName
         return config.get('benchmarkingProfileName')
     }
 
-    private static boolean isEmptyConfig(String defaultConfig) {
+    /** Whether the process itself names the benchmark of its jobs, in its settings or in its job config file. */
+    static boolean namesBenchmark(Map<String, Object> extension, TaskConfig config) {
+        if (!isUnnamed(explicitBenchmarkName(extension, config))) return true
+        final jobConfigFile = extension?.jobConfigFile ?: config.get('jobConfigFile')
+        return jobConfigFile && !isUnnamed(FovusJobConfigBuilder.benchmarkOfJobConfigFile(jobConfigFile as String))
+    }
+
+    static String missingBenchmarkMessage(Collection<String> processNames) {
+        return "[FOVUS] No benchmark is set for ${processNames.join(', ')}. Set `fovus.benchmark` for the whole pipeline, " +
+               "for example `fovus.benchmark = 'default/nextflow'`, or `ext.benchmark` for each of these processes."
+    }
+
+    /** Fovus answers with an empty config when neither the process nor its pipeline has a benchmark. */
+    static boolean isEmptyConfig(String defaultConfig) {
         return defaultConfig?.trim() == '{}'
+    }
+
+    private static boolean isUnnamed(Object benchmarkName) {
+        return isBlank(benchmarkName) || benchmarkName.toString().trim() == UNNAMED_BENCHMARK
     }
 
     private static boolean isBlank(Object benchmarkName) {

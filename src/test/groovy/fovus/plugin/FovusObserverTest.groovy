@@ -1,6 +1,7 @@
 package fovus.plugin
 
 import fovus.plugin.observers.FovusTraceObserver
+import fovus.plugin.job.FovusJobClient
 import fovus.plugin.pipeline.FovusPipeline
 import fovus.plugin.pipeline.FovusPipelineClient
 import fovus.plugin.pipeline.FovusPipelineStatus
@@ -17,7 +18,7 @@ class FovusObserverTest extends Specification {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
         def session = Mock(Session) { getCommandLine() >> RUN_COMMAND }
-        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
 
         when:
         observer.onFlowBegin()
@@ -32,7 +33,7 @@ class FovusObserverTest extends Specification {
     def 'onFlowBegin should send a null run command when the session has no command line'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
 
         when:
         observer.onFlowBegin()
@@ -45,7 +46,7 @@ class FovusObserverTest extends Specification {
     def 'onFlowError should only store failure state in memory'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
         def event = new TaskEvent(null, null)
 
         when:
@@ -63,7 +64,7 @@ class FovusObserverTest extends Specification {
         session.isAborted() >> false
         session.getCommandLine() >> RUN_COMMAND
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
 
         when:
         observer.onFlowComplete()
@@ -79,7 +80,7 @@ class FovusObserverTest extends Specification {
         session.isAborted() >> false
         session.getCommandLine() >> RUN_COMMAND
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
         observer.onFlowError(new TaskEvent(null, null))
 
         when:
@@ -96,7 +97,7 @@ class FovusObserverTest extends Specification {
         session.isAborted() >> true
         session.getCommandLine() >> RUN_COMMAND
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
 
         when:
         observer.onFlowComplete()
@@ -112,7 +113,7 @@ class FovusObserverTest extends Specification {
         session.isAborted() >> false
         session.getCommandLine() >> RUN_COMMAND
         def pipelineClient = Mock(FovusPipelineClient)
-        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient)
+        def observer = new FovusTraceObserver(session, TEST_CONFIG, pipelineClient, Stub(FovusJobClient))
 
         when:
         observer.onFlowComplete()
