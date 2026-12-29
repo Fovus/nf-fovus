@@ -32,6 +32,10 @@ map entry for the process's name, then the baseline, and `default/cpu` for a pip
 benchmark. `ext.benchmark` used to be called `ext.benchmarkingProfileName`, which still works; when
 both are set, `ext.benchmark` wins.
 
+When neither the process nor the pipeline names a benchmark, the job settings that the process does not
+set come from the workspace's default job config. When the default config of a benchmark has no
+time-to-cost priority ratio, the plugin uses `0.5/0.5`, the default of Fovus.
+
 A top-level `process { ext.benchmark = ... }` applies to every process. It bypasses the pipeline
 benchmark for all of them, so neither the process map nor the baseline is used. The plugin logs a
 warning when `fovus.benchmark` is set and every process names the same benchmark, unless that benchmark is Default, Default CPU or Default GPU.

@@ -306,6 +306,80 @@ class FovusJobConfigTest extends Specification {
         !payload(config).constraints.jobConstraints.containsKey('benchmarkingProfileName')
     }
 
+    def 'a process with no benchmark should fall back to the workspace default config when Fovus returns an empty one, and still send no benchmark'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+
+        when:
+        final config = new FovusJobConfig(jobClient, taskWith([:]), 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig(null, 'p-1', 'RNASEQ:ALIGN') >> '{}\n'
+        1 * jobClient.getDefaultJobConfig('Default', null, null) >> EXPORTED_DEFAULT_CONFIG
+        payload(config).constraints.jobConstraints.supportedCpuArchitectures == ['x86-64']
+        !payload(config).constraints.jobConstraints.containsKey('benchmarkingProfileName')
+    }
+
+    def 'a process that names Default should fall back to the workspace default config when Fovus returns an empty one'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+
+        when:
+        final config = new FovusJobConfig(jobClient, taskWith([ext: [benchmarkingProfileName: 'Default']]), 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig('Default', 'p-1', 'RNASEQ:ALIGN') >> '{}\n'
+        1 * jobClient.getDefaultJobConfig('Default', null, null) >> EXPORTED_DEFAULT_CONFIG
+        payload(config).constraints.jobConstraints.benchmarkingProfileName == 'Default'
+    }
+
+    def 'a named benchmark with an empty default config should stop with a clear error, not use the workspace default'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+
+        when:
+        new FovusJobConfig(jobClient, taskWith([ext: [benchmark: 'star-align']]), 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig('star-align', 'p-1', 'RNASEQ:ALIGN') >> '{}\n'
+        0 * jobClient.getDefaultJobConfig(*_)
+        final error = thrown(Error)
+        error.message == '[Fovus] No default job config found'
+    }
+
+    def 'a failed default config lookup should stop the task, not use the workspace default'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+
+        when:
+        new FovusJobConfig(jobClient, taskWith([:]), 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig(null, 'p-1', 'RNASEQ:ALIGN') >> null
+        0 * jobClient.getDefaultJobConfig(*_)
+        final error = thrown(Error)
+        error.message == '[Fovus] No default job config found'
+    }
+
+    def 'a default config with no objective should #description'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+        jobClient.getDefaultJobConfig(*_) >> '''{
+            "benchmark": "acme/align",
+            "constraints": {"jobConstraints": {"supportedCpuArchitectures": ["x86-64"]}, "taskConstraints": {}},
+            "workload": {"outputFileOption": "include"}
+        }'''
+
+        expect:
+        payload(new FovusJobConfig(jobClient, taskWith([container: 'ubuntu', ext: ext]), 'p-1', 'RNASEQ:ALIGN'))
+                .objective.timeToCostPriorityRatio == ratio
+
+        where:
+        description                                 | ext                                | ratio
+        'use the default ratio of Fovus'            | [:]                                | '0.5/0.5'
+        'keep the ratio the process sets'           | [timeToCostPriorityRatio: '1/0']   | '1/0'
+    }
+
     def 'a job config file benchmark should be kept when no explicit name is set'() {
         given:
         final jobConfigFile = workDir.resolve('job_config.json')

@@ -50,6 +50,9 @@ class FovusJobConfig {
     /** A storage connector name: letters, digits and hyphens only. */
     private static final Pattern STORAGE_CONNECTOR_NAME = Pattern.compile('^[a-zA-Z0-9-]+$')
 
+    /** The name Fovus keeps the workspace's own default job config under. */
+    private static final String WORKSPACE_DEFAULT_CONFIG_NAME = 'Default'
+
     private final TaskRun task
 
     void setEnvironment(Environment environment) {
@@ -106,7 +109,14 @@ class FovusJobConfig {
         } else {
             def defaultConfigFromBenchmarkName = jobClient.getDefaultJobConfig(explicitName as String, pipelineId, processName)
 
-            if (!defaultConfigFromBenchmarkName || defaultConfigFromBenchmarkName == "{}") {
+            if ((!explicitName || explicitName == WORKSPACE_DEFAULT_CONFIG_NAME) && isEmptyConfig(defaultConfigFromBenchmarkName)) {
+                // Fovus has no config for a process when neither it nor the pipeline names a benchmark, and it reads
+                // `Default` as no name. The workspace default only fills in the job settings: it never becomes the
+                // job's benchmark.
+                defaultConfigFromBenchmarkName = jobClient.getDefaultJobConfig(WORKSPACE_DEFAULT_CONFIG_NAME, null, null)
+            }
+
+            if (!defaultConfigFromBenchmarkName || isEmptyConfig(defaultConfigFromBenchmarkName)) {
                 throw new Error("[Fovus] No default job config found")
             }
             fovusJobConfig = FovusJobConfigBuilder.fromJsonString(defaultConfigFromBenchmarkName)
@@ -131,6 +141,10 @@ class FovusJobConfig {
         if (!isBlank(extension?.benchmark)) return extension.benchmark
         if (extension?.benchmarkingProfileName != null) return extension.benchmarkingProfileName
         return config.get('benchmarkingProfileName')
+    }
+
+    private static boolean isEmptyConfig(String defaultConfig) {
+        return defaultConfig?.trim() == '{}'
     }
 
     private static boolean isBlank(Object benchmarkName) {
@@ -261,10 +275,12 @@ class FovusJobConfig {
 
     private Objective createObjective(FovusJobConfig fovusJobConfig) {
         def extension = task.config.get('ext') as Map<String, Object>
+        // The default config of a pipeline's process benchmark can come without an objective
+        def defaultObjective = fovusJobConfig.objective ?: new Objective()
         return new Objective(
                 timeToCostPriorityRatio: (extension?.timeToCostPriorityRatio != null)
                         ? extension.timeToCostPriorityRatio
-                        : fovusJobConfig.objective.timeToCostPriorityRatio
+                        : defaultObjective.timeToCostPriorityRatio
         )
     }
 
