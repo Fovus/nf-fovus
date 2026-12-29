@@ -24,7 +24,7 @@ class WorkDirStorageFactory {
                 throw new AbortOperationException(
                         "[FOVUS] Working directory must end with pipelines. Current work directory: ${workDir}".toString())
             }
-            return new MountedWorkDirStorage(new FovusStorageClient(config), workDir)
+            return new MountedWorkDirStorage(new FovusStorageClient(config), workDir, isHostedMode ? null : new CliLibraryLister(config))
         }
         throw new AbortOperationException(
                 "[FOVUS] The Fovus executor needs workDir to be a Fovus storage mount (…/pipelines) or ${DIRECT_MODE_WORK_DIR}. Current work directory: ${FilesEx.toUriString(workDir)}".toString())
@@ -40,6 +40,6 @@ class WorkDirStorageFactory {
             throw new AbortOperationException(
                     "[FOVUS] In direct mode, workDir must be ${DIRECT_MODE_WORK_DIR}. Current work directory: ${workDir.toUri()}".toString())
         }
-        return new DirectWorkDirStorage(workDir, new CliS3Connector(config))
+        return new DirectWorkDirStorage(workDir, new CliS3Connector(config), new CliLibraryLister(config))
     }
 }

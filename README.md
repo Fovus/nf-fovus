@@ -190,8 +190,8 @@ fovus {
 or on the command line: `nextflow run main.nf -w fovus:///fovus-storage/pipelines`.
 
 In direct mode the plugin reads and writes the pipeline's work directory with the AWS S3 SDK, using
-short-lived credentials it gets from the Fovus CLI. Nothing is mounted except for Library inputs, and
-compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount mode.
+short-lived credentials it gets from the Fovus CLI. Nothing is mounted, and compute nodes see the same
+files at `/fovus-storage/pipelines/...` as in mount mode.
 
 - It needs a Fovus CLI that provides storage credentials. If yours is too old, the run stops and asks
   you to run `pip install --upgrade fovus`.
@@ -200,11 +200,8 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
 - Local and remote (`http`, `s3://`) inputs are uploaded into the pipeline's work directory. Inputs
   already in Fovus storage are read in place, not copied: `fovus:///fovus-storage/files/...` (your files)
   and `fovus:///fovus-storage/jobs/<jobId>/...` (the outputs of your jobs). Globs work on them.
-- Library inputs, `fovus:///fovus-storage/library/...`, are also read in place, but through the mount: they
-  need `fovus storage mount` on the machine running Nextflow, at the default `/fovus-storage` (run it
-  with no `--mount-storage-path`), the one exception to running without mounting. Without it, a run
-  that names a Library input stops and says so. `library/` is read-only like `jobs/`: nothing can be written to it, though a Library
-  file can be copied or published into `files/`.
+- Fovus Library inputs, `fovus:///fovus-storage/library/...`, are read on the compute node, never on your
+  machine: see [Fovus Library inputs](#fovus-library-inputs).
 - `publishDir` can target a local folder or Fovus storage `files/`, for example
   `publishDir 'fovus:///fovus-storage/files/results'`. `jobs/` is read-only: publishing there fails with
   "Fovus storage jobs/ is read-only".
@@ -218,8 +215,8 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
     with a warning, because the direct-mode credentials cannot delete.
   - Each of these warnings is logged once per storage area (`files/`, `pipelines/`), and further ones at
     debug level.
-- `fovus://` paths work only in direct mode. In a run with a mount they fail with this message, and you
-  use the mounted path instead:
+- `fovus://` paths work only in direct mode, except Fovus Library paths, which work in both modes. In a
+  run with a mount the others fail with this message, and you use the mounted path instead:
 
   ```
   Fovus storage paths (fovus://) can only be used in direct mode (workDir = 'fovus:///fovus-storage/pipelines'), after the Fovus executor has started. With a Fovus storage mount, use the mounted path instead.
@@ -244,6 +241,40 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
   signs), which would end up in `.nextflow.log`. Nextflow's default log levels do not enable it.
 - Your own AWS credentials are neither used nor changed: `s3://` inputs from your buckets keep using them.
   Your AWS configuration, such as a custom endpoint URL, does not apply to Fovus storage either.
+
+## Fovus Library inputs
+
+The Fovus Library, `/fovus-storage/library/`, is mounted on every Fovus compute node and on the Fovus
+pipeline host. It is not mounted on your own machine, in mount mode or direct mode, and the plugin never
+reads a Library file there: tasks read it at `/fovus-storage/library/...` on the compute node, without a
+copy.
+
+Write Library inputs as `fovus://` paths, in either mode:
+
+```groovy
+reference = file('fovus:///fovus-storage/library/genomes/hg38/hg38.fa', checkIfExists: true)
+```
+
+- The plugin checks that a Library path exists, and gets its size and date, with `fovus storage list`, so
+  `checkIfExists`, globs and `-resume` work. This needs a Fovus CLI that lists the Library; upgrade it with
+  `pip install --upgrade fovus`.
+- A workflow step that reads a Library file's content on your machine, such as `.text`, `splitCsv`, or a
+  copy to a local folder, fails with this message:
+
+  ```
+  Fovus Library files can only be read inside Fovus. Tasks read them at /fovus-storage/library/.
+  ```
+
+  Read the file in a task instead. Workflow code cannot copy a Library file into `files/` either (this
+  fails with the same message): copy it in a task, or with `fovus storage copy`.
+- The Library is read-only: writing to it fails with "The Fovus Library is read-only."
+- In mount mode, a plain path such as `/fovus-storage/library/genomes/hg38/hg38.fa`, or the same path under
+  your mount folder, still reaches tasks as `/fovus-storage/library/...`. But Nextflow checks plain paths
+  on your machine, where the Library does not exist, and the plugin cannot change that: `checkIfExists`
+  fails with `No such file or directory: /fovus-storage/library/...`, a glob matches nothing, and
+  `-resume` cannot tell when the file changes. Use the `fovus://` form.
+- Pipelines that run on the Fovus pipeline host are not affected: the Library is mounted there, and both
+  forms work as before.
 
 ## Building
 

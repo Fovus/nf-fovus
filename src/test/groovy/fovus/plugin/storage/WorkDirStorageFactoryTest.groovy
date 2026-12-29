@@ -35,6 +35,15 @@ class WorkDirStorageFactoryTest extends Specification {
         WorkDirStorageFactory.create(tempDir.resolve('mnt/pipelines'), false, CONFIG) instanceof MountedWorkDirStorage
     }
 
+    def 'mount mode should read a Library input on the compute node outside Fovus, and as before on the pipeline host'() {
+        given:
+        def library = FovusPathFactory.create('fovus:///fovus-storage/library/shared/ref.fa')
+
+        expect:
+        !WorkDirStorageFactory.create(tempDir.resolve('mnt/pipelines'), false, CONFIG).isForeignFile(library)
+        WorkDirStorageFactory.create(tempDir.resolve('mnt/pipelines'), true, CONFIG).isForeignFile(library)
+    }
+
     def 'a local workDir not ending in pipelines should be rejected as today'() {
         when:
         WorkDirStorageFactory.create(tempDir.resolve('work'), false, CONFIG)
