@@ -2,6 +2,9 @@ package fovus.plugin
 
 import fovus.plugin.job.FovusJobClient
 import fovus.plugin.job.FovusJobStatus
+import fovus.plugin.pipeline.FovusPipeline
+import fovus.plugin.pipeline.FovusPipelineClient
+import fovus.plugin.storage.WorkDirStorage
 import fovus.plugin.task.FovusTaskClient
 import fovus.plugin.task.FovusTaskStatus
 import nextflow.exception.ProcessException
@@ -301,6 +304,53 @@ class FovusTaskHandlerTest extends Specification {
         completed[0..28].every { !it }
         completed[29]
         handler.task.error instanceof ProcessException
+    }
+
+    private static final String FASTQC = 'NFCORE_RNASEQ:RNASEQ:FASTQC'
+
+    /** An executor whose pipeline is {@code p-1}, with a stand-in storage, so a handler can submit. */
+    private FovusExecutor submittingExecutor() {
+        final executor = newExecutor()
+        executor.pipelineClient = Stub(FovusPipelineClient) { getPipeline() >> new FovusPipeline('test', 'p-1') }
+        executor.workDirStorage = Stub(WorkDirStorage) { remotePath(_) >> { Path path -> path } }
+        return executor
+    }
+
+    private FovusTaskHandler handlerOf(TaskRun task, FovusExecutor executor) {
+        final handler = new FovusTaskHandler(task, executor)
+        handler.jobClient = Mock(FovusJobClient)
+        return handler
+    }
+
+    def 'submit should send the fully qualified process name, not the job name, to job create'() {
+        given:
+        final executor = submittingExecutor()
+        final processor = Stub(TaskProcessor) { getName() >> FASTQC }
+        final task = new TaskRun(name: 'NFCORE_RNASEQ:RNASEQ:FASTQC (1)', workDir: workDir, processor: processor,
+                config: new TaskConfig([ext: [jobConfigFile: newHandler().task.config.ext.jobConfigFile]]))
+        final handler = handlerOf(task, executor)
+
+        when:
+        handler.submit()
+
+        then:
+        1 * handler.jobClient.createJob(_, _, 'p-1', _, _, false, FASTQC) >> 'job-1'
+    }
+
+    def 'submit should send the process name of an array job once, from its tasks'() {
+        given:
+        final executor = submittingExecutor()
+        final child = newHandler()
+        child.task.processor = Stub(TaskProcessor) { getName() >> FASTQC }
+        final array = new TaskArrayRun(name: 'align', workDir: workDir.resolve('ab').resolve('array'),
+                processor: Stub(TaskProcessor), config: new TaskConfig([:]), children: [child])
+        final handler = handlerOf(array, executor)
+
+        when:
+        handler.submit()
+
+        then:
+        1 * handler.jobClient.createJob(_, _, 'p-1', _, _, true, FASTQC) >> 'job-1'
     }
 
     def 'a queued task should fail on its own after 30 failed job status lookups in a row'() {

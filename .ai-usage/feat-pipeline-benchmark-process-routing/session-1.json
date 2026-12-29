@@ -1,0 +1,230 @@
+{
+  "schema_version": 2,
+  "tool": {
+    "name": "claude-code",
+    "version": "2.1.345"
+  },
+  "session_id": "agent-a92efd830fa761c10",
+  "repo": "nf-fovus",
+  "branch": "feat/pipeline-benchmark-process-routing",
+  "pr": 95,
+  "developer": "asit-patel-fovus",
+  "started": "2026-12-16T14:08:35Z",
+  "ended": "2026-12-16T14:56:27Z",
+  "wall_minutes": 47.9,
+  "active_minutes": 35.9,
+  "price_table": "2026-11-06",
+  "windows": [
+    {
+      "phase": "implementation",
+      "label": "worktree setup + PL3/PL4 code, tests and Gradle-in-Docker attempts",
+      "start": "2026-12-16T14:08:35Z",
+      "active_minutes": 33.1
+    },
+    {
+      "phase": "other",
+      "label": "draft PR + AI usage record",
+      "start": "2026-12-16T14:53:36Z",
+      "active_minutes": 2.8
+    }
+  ],
+  "rows": [
+    {
+      "phase": "implementation",
+      "label": "worktree setup + PL3/PL4 code, tests and Gradle-in-Docker attempts",
+      "agent": "main",
+      "launch": null,
+      "model": "opus-5.5",
+      "effort": "medium",
+      "calls": 61,
+      "input": 128,
+      "cache_write": 268104,
+      "cache_read": 7789912,
+      "output": 32567,
+      "active_minutes": 33.1,
+      "est_cost_usd": 3.5504,
+      "summary": "Made a sparse worktree (master has NTFS-invalid paths), wrote PL3/PL4 tests and code, tried to run Gradle in Docker",
+      "outcome": "kept"
+    },
+    {
+      "phase": "other",
+      "label": "draft PR + AI usage record",
+      "agent": "main",
+      "launch": null,
+      "model": "opus-5.5",
+      "effort": "medium",
+      "calls": 13,
+      "input": 30,
+      "cache_write": 14042,
+      "cache_read": 2294652,
+      "output": 6242,
+      "active_minutes": 2.8,
+      "est_cost_usd": 0.6541,
+      "summary": "Pushed the branch, opened draft PR #95 with tests marked not run, wrote this record",
+      "outcome": "kept"
+    }
+  ],
+  "totals": {
+    "calls": 74,
+    "input": 158,
+    "cache_write": 282146,
+    "cache_read": 10084564,
+    "output": 38809,
+    "est_cost_usd": 4.2045
+  },
+  "process": {
+    "human_messages": 1,
+    "command_passes": 0,
+    "subagent_calls": 0,
+    "cache_rewrites": [
+      {
+        "at": "2026-12-16T14:34:52Z",
+        "tokens": 132172,
+        "phase": "implementation"
+      }
+    ],
+    "interruptions": 0,
+    "waiting_on_person_minutes": 0.0
+  },
+  "failures": [
+    {
+      "reason": "other",
+      "summary": "git worktree add failed on master's NTFS-invalid ':Zone.Identifier' paths (use a sparse checkout); java was missing on Windows; the Bash-backed Monitor tool could not start on this machine (poll from PowerShell instead)"
+    }
+  ],
+  "skills": [
+    {
+      "skill": "none",
+      "launches": 0,
+      "calls": 66,
+      "input": 140,
+      "cache_write": 271756,
+      "cache_read": 8649060,
+      "output": 34851,
+      "active_minutes": 34.0,
+      "est_cost_usd": 3.7862,
+      "verdict": null,
+      "note": null
+    },
+    {
+      "skill": "fovus-ai-usage",
+      "launches": 1,
+      "calls": 8,
+      "input": 18,
+      "cache_write": 10390,
+      "cache_read": 1435504,
+      "output": 3958,
+      "active_minutes": 1.9,
+      "est_cost_usd": 0.4183,
+      "verdict": null,
+      "note": null
+    }
+  ],
+  "tools": [
+    {
+      "tool": "Read",
+      "calls": 16,
+      "failures": 0,
+      "seconds": 2.9,
+      "result_tokens": 21109,
+      "failure_reasons": []
+    },
+    {
+      "tool": "PowerShell",
+      "calls": 43,
+      "failures": 2,
+      "seconds": 1989.9,
+      "result_tokens": 9954,
+      "failure_reasons": [
+        {
+          "reason": "other",
+          "count": 2,
+          "example": "other"
+        }
+      ]
+    },
+    {
+      "tool": "Grep",
+      "calls": 9,
+      "failures": 1,
+      "seconds": 8.5,
+      "result_tokens": 4490,
+      "failure_reasons": [
+        {
+          "reason": "other",
+          "count": 1,
+          "example": "other"
+        }
+      ]
+    },
+    {
+      "tool": "Edit",
+      "calls": 15,
+      "failures": 0,
+      "seconds": 34.4,
+      "result_tokens": 909,
+      "failure_reasons": []
+    },
+    {
+      "tool": "Write",
+      "calls": 6,
+      "failures": 0,
+      "seconds": 0.9,
+      "result_tokens": 321,
+      "failure_reasons": []
+    },
+    {
+      "tool": "Monitor",
+      "calls": 1,
+      "failures": 1,
+      "seconds": 3.3,
+      "result_tokens": 65,
+      "failure_reasons": [
+        {
+          "reason": "other",
+          "count": 1,
+          "example": "other"
+        }
+      ]
+    },
+    {
+      "tool": "SubagentHandback",
+      "calls": 1,
+      "failures": 0,
+      "seconds": 0.0,
+      "result_tokens": 15,
+      "failure_reasons": []
+    },
+    {
+      "tool": "Skill",
+      "calls": 1,
+      "failures": 0,
+      "seconds": 0.2,
+      "result_tokens": 11,
+      "failure_reasons": []
+    },
+    {
+      "tool": "ToolSearch",
+      "calls": 1,
+      "failures": 0,
+      "seconds": 0.0,
+      "result_tokens": 0,
+      "failure_reasons": []
+    }
+  ],
+  "tests": [],
+  "reviews": [],
+  "deploys": [],
+  "task": {
+    "kind": "feature",
+    "size": "small"
+  },
+  "workflow": "ad hoc",
+  "waste": [
+    "waiting_on_tests"
+  ],
+  "notes": "No JDK 21 on the machine. The first Gradle run in a Java 17 image downloaded Gradle, then failed on the Java 21 toolchain. After the approved eclipse-temurin:21-jdk pull, two parallel containers sharing one Gradle home fought over the cache lock, and the remaining run went past the 15-minute cap during the dependency fetch.",
+  "lessons": [
+    "Window 1 spent most of its time waiting on Gradle. Check for the required JDK before writing code, ask for it up front, and never run two Gradle containers on one Gradle home at once."
+  ]
+}

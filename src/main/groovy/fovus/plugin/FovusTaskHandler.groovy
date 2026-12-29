@@ -352,10 +352,19 @@ ln -s ${remoteWorkDir}/${FovusScriptLauncher.CMD_FOVUS_ENV} ${FovusScriptLaunche
         log.debug "[FOVUS] Submitting job > $task"
         def pipelineId = this.executor.pipelineClient.getPipeline().getPipelineId();
 
-        jobId = jobClient.createJob(jobConfigFilePath, jobDirectory, pipelineId, includeList, jobConfig.jobName, isTaskArrayRun)
+        jobId = jobClient.createJob(jobConfigFilePath, jobDirectory, pipelineId, includeList, jobConfig.jobName,
+                                    isTaskArrayRun, processName())
         updateStatus(jobId)
 
         executor.jobIdMap.put(task.workDir.toString(), jobId);
+    }
+
+    /** The fully qualified Nextflow process name; an array job takes it from its first task. */
+    private String processName() {
+        if (task instanceof TaskArrayRun) {
+            return (task as TaskArrayRun).getChildren().first().getTask().processor?.name
+        }
+        return task.processor?.name
     }
 
     protected void updateStatus(String jobId) {

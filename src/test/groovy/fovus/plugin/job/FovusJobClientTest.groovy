@@ -1,6 +1,8 @@
 package fovus.plugin.job
 
+import fovus.plugin.CliExecutionResult
 import fovus.plugin.FakeFovusCli
+import fovus.plugin.FovusConfig
 import spock.lang.Specification
 import spock.lang.TempDir
 import spock.lang.Unroll
@@ -49,5 +51,121 @@ class FovusJobClientTest extends Specification {
 
         expect:
         client.getJobStatus('job-1') == FovusJobStatus.UNKNOWN
+    }
+
+    private static final String FASTQC = 'NFCORE_RNASEQ:RNASEQ:FASTQC'
+
+    /** Records every CLI command instead of running it; each call prints a different config. */
+    private static class CapturingClient extends FovusJobClient {
+        List<List<String>> commands = []
+
+        CapturingClient() {
+            super(new FovusConfig([pipelineName: 'test', cliPath: 'fovus']))
+        }
+
+        @Override
+        protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
+            commands << command
+            return new CliExecutionResult(exitCode: 0, output: "{\"call\": ${commands.size()}}", error: '')
+        }
+    }
+
+    def setup() {
+        FovusJobClient.jobConfigCache.clear()
+    }
+
+    def 'get-default-config should send the pipeline ID and process, and no benchmark name, when none is given'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.getDefaultJobConfig(null, 'p1', FASTQC)
+
+        then:
+        client.commands == [['fovus', 'job', 'get-default-config', '--pipeline-id', 'p1', '--process', FASTQC]]
+    }
+
+    def 'get-default-config should send the benchmark name as before when one is given'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.getDefaultJobConfig('star-align', null, null)
+
+        then:
+        client.commands == [['fovus', 'job', 'get-default-config', '--benchmarking-profile-name', 'star-align']]
+    }
+
+    def 'get-default-config should send the benchmark name, pipeline ID and process together'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.getDefaultJobConfig('star-align', 'p1', FASTQC)
+
+        then:
+        client.commands == [['fovus', 'job', 'get-default-config', '--benchmarking-profile-name', 'star-align',
+                             '--pipeline-id', 'p1', '--process', FASTQC]]
+    }
+
+    def 'get-default-config should not send a process without a pipeline ID, which the CLI rejects'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.getDefaultJobConfig('star-align', null, FASTQC)
+
+        then:
+        client.commands == [['fovus', 'job', 'get-default-config', '--benchmarking-profile-name', 'star-align']]
+    }
+
+    def 'get-default-config should cache each process of a pipeline on its own'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        def fastqc = client.getDefaultJobConfig(null, 'p1', FASTQC)
+        def star = client.getDefaultJobConfig(null, 'p1', 'NFCORE_RNASEQ:RNASEQ:STAR_ALIGN')
+        def fastqcAgain = client.getDefaultJobConfig(null, 'p1', FASTQC)
+
+        then:
+        client.commands.size() == 2
+        fastqc != star
+        fastqcAgain == fastqc
+    }
+
+    def 'job create should send the process name when one is given'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createJob('config.json', 'jobs', 'p1', ['ab/'], 'FASTQC_1', false, FASTQC)
+
+        then:
+        final command = client.commands[0]
+        command[command.indexOf('--process') + 1] == FASTQC
+        command.count('--process') == 1
+    }
+
+    def 'job create should not send a process when none is given'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createJob('config.json', 'jobs', 'p1', ['ab/'], 'FASTQC_1', false, null)
+
+        then:
+        !client.commands[0].contains('--process')
+    }
+
+    def 'job create should not send a process without a pipeline ID, which the CLI rejects'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createJob('config.json', 'jobs', null, ['ab/'], 'FASTQC_1', false, FASTQC)
+
+        then:
+        !client.commands[0].contains('--process')
     }
 }
