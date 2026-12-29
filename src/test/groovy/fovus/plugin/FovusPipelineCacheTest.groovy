@@ -254,6 +254,76 @@ class FovusPipelineCacheTest extends Specification {
         log.list.findAll { it.level == Level.INFO }.isEmpty()
     }
 
+    private static FovusPipeline reusedPipeline(String reference) {
+        return new FovusPipeline('test-pipeline', 'p-cached', FovusPipelineStatus.COMPLETED,
+                                 FovusPipeline.withoutPreset(reference).tokenize('/').last(), reference)
+    }
+
+    def 'getOrCreatePipelineId should warn once, and go on, when a reused pipeline has another preset than #preset'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: 'rnaseq', preset: preset])
+        def pipelineClient = Mock(FovusPipelineClient)
+        pipelineClient.getPipeline(config, 'p-cached') >> reusedPipeline('@workspace/rnaseq:@workspace/default')
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        def pipelineIds = (1..2).collect {
+            FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+        }
+
+        then:
+        pipelineIds == ['p-cached', 'p-cached']
+        0 * pipelineClient.updatePipelineBenchmark(*_)
+        def warnings = log.list.findAll { it.level == Level.WARN }*.formattedMessage
+        warnings.size() == 1
+        warnings[0].contains('keeps the preset @workspace/default')
+        warnings[0].contains("`fovus.preset` ${preset}")
+        warnings[0].contains('set fovus.pipelineName to a new name')
+
+        where:
+        preset << ['fast', '@personal/default']
+    }
+
+    def 'getOrCreatePipelineId should not warn about the preset when #description'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: 'rnaseq', preset: preset])
+        def pipelineClient = Mock(FovusPipelineClient)
+        pipelineClient.getPipeline(config, 'p-cached') >> reusedPipeline('@workspace/rnaseq:@workspace/Fast')
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        log.list.findAll { it.level == Level.WARN }.isEmpty()
+
+        where:
+        description                        | preset
+        'none is set'                      | null
+        'it is the preset of the pipeline' | 'fast'
+        'its scope matches as well'        | '@workspace/fast'
+    }
+
+    def 'getOrCreatePipelineId should compare the preset after a benchmark update, which can change it'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: 'star', preset: 'default'])
+        def pipelineClient = Mock(FovusPipelineClient)
+        FovusPipelineCache.updatePipelineCache('test-pipeline', 'p-cached')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(config, 'p-cached') >> reusedPipeline('@workspace/rnaseq:@workspace/fast')
+
+        then:
+        1 * pipelineClient.updatePipelineBenchmark(config, 'p-cached', 'star')
+
+        then:
+        1 * pipelineClient.getPipeline(config, 'p-cached') >> reusedPipeline('@workspace/star:@workspace/default')
+        log.list.findAll { it.level == Level.WARN }.isEmpty()
+    }
+
     def 'getOrCreatePipelineId should tell the user to remove fovus.benchmark when the update of a pipeline with no benchmark fails'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)

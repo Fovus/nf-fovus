@@ -21,6 +21,8 @@ class FovusJobConfigBuilder {
         mapper.registerModule(module)
 
         mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+        // The CLI prints an unset keywordSearchInput, which is an object, as an empty list.
+        mapper.configure(DeserializationFeature.ACCEPT_EMPTY_ARRAY_AS_NULL_OBJECT, true)
         def defaultJobConfig = mapper.readValue(jsonData, FovusJobConfig)
 
         def json = new JsonSlurper().parseText(jsonData)
@@ -51,6 +53,13 @@ class FovusJobConfigBuilder {
     static FovusJobConfig fromJsonFile(String path) {
         String jsonData = new File(path).getText()
         return fromJsonString(jsonData)
+    }
+
+    /** The preset, with its scope marker, that `fovus benchmark preset print` names after the benchmark. */
+    @PackageScope
+    static String scopedPresetOf(String presetConfig) {
+        final reference = (new JsonSlurper().parseText(presetConfig) as Map).benchmark as String
+        return reference.substring(reference.indexOf(':') + 1)
     }
 
     @PackageScope

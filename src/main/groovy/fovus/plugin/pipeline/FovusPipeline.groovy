@@ -32,6 +32,12 @@ class FovusPipeline {
         return benchmarkReference
     }
 
+    /** The preset the pipeline was created with, such as {@code @workspace/default}; null when Fovus reports none. */
+    String getPreset() {
+        final parts = benchmarkReference?.split(':', 2)
+        return parts?.length == 2 ? parts[1].trim() ?: null : null
+    }
+
     String describeBenchmark() {
         return withoutPreset(benchmarkReference) ?: benchmarkName ?: 'none'
     }

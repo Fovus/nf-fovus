@@ -619,6 +619,56 @@ class FovusTraceObserverTest extends Specification {
         'the job config file cannot be read'               | ['trim': [jobConfigFile: '/no/such/file.json']]   | '{}\n'                      | 0
     }
 
+    private static final String PRESET_CONFIG = '''{
+        "environment": {"containerized": {"container": "Docker", "version": "1", "imagePath": "ubuntu"}},
+        "constraints": {"jobConstraints": {"supportedCpuArchitectures": ["x86-64"], "allowedRegionList": ["eu-west-1"]}, "taskConstraints": {}},
+        "objective": {}, "workload": {}, "keywordSearchInput": [], "storageConnectors": ["genomes"]
+    }'''
+
+    def 'onFlowBegin should pre-configure the plain benchmark with the connectors and regions of the preset when ext is #ext'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient) { getPipeline() >> TEST_PIPELINE }
+        def jobClient = Mock(FovusJobClient)
+        jobClient.getPresetJobConfig('star', 'fast') >> PRESET_CONFIG
+
+        when:
+        observerOf(Mock(Session), pipelineClient, jobClient, ['align': ext]).onFlowBegin()
+
+        then:
+        1 * pipelineClient.preConfigResources(TEST_CONFIG, TEST_PIPELINE, { List<ResourceConfiguration> sent ->
+            sent.size() == 1 && sent[0].benchmarkingProfileName == 'star' && sent[0].storageConnectors == connectors &&
+                    sent[0].allowedRegionList == regions
+        }, _)
+
+        where:
+        ext                                                                                          | connectors  | regions
+        [benchmark: 'star', preset: 'fast']                                                          | ['genomes'] | ['eu-west-1']
+        [benchmark: 'star:fast']                                                                     | ['genomes'] | ['eu-west-1']
+        [benchmark: 'star:fast', storageConnectors: [], allowedRegionList: ['us-east-1']]            | []          | ['us-east-1']
+        [benchmark: 'star']                                                                          | null        | null
+    }
+
+    def 'onFlowBegin should stop the run when a preset cannot be used'() {
+        given:
+        def session = Mock(Session)
+        def pipelineClient = Mock(FovusPipelineClient) { getPipeline() >> TEST_PIPELINE }
+        def jobClient = Mock(FovusJobClient)
+        jobClient.getPresetJobConfig('star', 'nope') >> { throw new RuntimeException('No preset is named nope') }
+
+        when:
+        observerOf(session, pipelineClient, jobClient, ['align': ext]).onFlowBegin()
+
+        then:
+        1 * session.abort({ Throwable cause -> cause.message.contains(expectedMessage) })
+        0 * pipelineClient.preConfigResources(*_)
+        0 * pipelineClient.updatePipelineStatus(*_)
+
+        where:
+        ext                                 | expectedMessage
+        [benchmark: 'star', preset: 'nope'] | 'No preset is named nope'
+        [preset: 'fast']                    | '`ext.preset` needs `ext.benchmark`'
+    }
+
     def 'onFlowBegin should keep going when the pre-configuration fails'() {
         given:
         def pipelineClient = Mock(FovusPipelineClient)

@@ -1,5 +1,6 @@
 package fovus.plugin
 
+import fovus.plugin.util.BenchmarkReference
 import fovus.plugin.util.FovusEnvironment
 import groovy.transform.CompileStatic
 import jdk.jfr.Description
@@ -57,6 +58,14 @@ class FovusConfig implements ConfigScope {
     """)
     final public String benchmark
 
+    @ConfigOption
+    @Description("""
+        (Optional) The preset of `fovus.benchmark` to create the pipeline with, optionally with a scope marker, such
+        as `@personal/fast`. Default: your own default preset of the benchmark, else `default`. The preset of an
+        existing pipeline cannot be changed. It is not sent on Fovus-hosted runs.
+    """)
+    final public String preset
+
     @Description('(Optional) Non-interactive Fovus CLI authentication for automated runs. See `fovus.auth`.')
     final public FovusAuthConfig auth
 
@@ -78,7 +87,9 @@ class FovusConfig implements ConfigScope {
         }
 
         this.projectName = config.projectName ?: null
-        this.benchmark = (config.benchmark as String)?.trim() ?: null
+        final reference = BenchmarkReference.of(config.benchmark, config.preset, 'fovus')
+        this.benchmark = reference.benchmark
+        this.preset = reference.preset
         this.auth = auth ?: new FovusAuthConfig()
     }
 
@@ -87,6 +98,8 @@ class FovusConfig implements ConfigScope {
     String getPipelineName() { pipelineName }
 
     String getBenchmark() { benchmark }
+
+    String getPreset() { preset }
 
     FovusAuthConfig getAuth() { auth }
 

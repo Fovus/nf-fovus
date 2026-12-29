@@ -134,6 +134,40 @@ class FovusJobClientTest extends Specification {
         fastqcAgain == fastqc
     }
 
+    def 'preset print should send the benchmark and the preset, and be cached per preset'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        def fast = client.getPresetJobConfig('acme/star', '@personal/fast')
+        client.getPresetJobConfig('acme/star', 'cheap')
+        def fastAgain = client.getPresetJobConfig('acme/star', '@personal/fast')
+
+        then:
+        client.commands == [
+                ['fovus', '--silence', 'benchmark', 'preset', 'print', '--benchmark', 'acme/star', '--preset', '@personal/fast'],
+                ['fovus', '--silence', 'benchmark', 'preset', 'print', '--benchmark', 'acme/star', '--preset', 'cheap']]
+        fastAgain == fast
+    }
+
+    def 'a preset that cannot be read should stop with the message of the CLI, without its color codes'() {
+        given:
+        def client = new FovusJobClient(new FovusConfig([pipelineName: 'test', cliPath: 'fovus'])) {
+            @Override
+            protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
+                return new CliExecutionResult(exitCode: 1, output: '',
+                        error: 'Authenticating...\nError: \u001B[91mNo preset is named nope on benchmark star.\u001B[0m\n')
+            }
+        }
+
+        when:
+        client.getPresetJobConfig('star', 'nope')
+
+        then:
+        def error = thrown(RuntimeException)
+        error.message == '[FOVUS] Cannot read the preset nope of benchmark star: No preset is named nope on benchmark star.'
+    }
+
     def 'job create should send the process name when one is given'() {
         given:
         def client = new CapturingClient()

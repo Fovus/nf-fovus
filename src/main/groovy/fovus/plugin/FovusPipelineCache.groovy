@@ -22,6 +22,7 @@ class FovusPipelineCache {
     // Fovus may report an applied benchmark under another spelling, such as an alias, so the
     // second lookup in a run cannot rely on `pipeline get` to see that the update already ran.
     private static final ConcurrentHashMap<String, String> APPLIED_BENCHMARK_BY_PIPELINE_ID = new ConcurrentHashMap<>()
+    private static final Set<String> PRESET_CHECKED_PIPELINE_IDS = ConcurrentHashMap.newKeySet()
 
     static String getOrCreatePipelineId(FovusPipelineClient pipelineClient,
                                         FovusConfig fovusConfig,
@@ -57,7 +58,8 @@ class FovusPipelineCache {
             final existingPipelineStatus = existingPipeline.status.toString()
 
             if (existingPipelineStatus in ["CREATED", "COMPLETED", "RUNNING", "FAILED"]) {
-                applyConfiguredBenchmark(pipelineClient, fovusConfig, pipelineName, existingPipelineId, existingPipeline)
+                final isUpdated = applyConfiguredBenchmark(pipelineClient, fovusConfig, pipelineName, existingPipelineId, existingPipeline)
+                warnIfPresetDiffers(pipelineClient, fovusConfig, existingPipelineId, existingPipeline, isUpdated)
                 pipelineClient.setPipeline(pipelineName, existingPipelineId)
                 return existingPipelineId
             }
@@ -114,14 +116,35 @@ class FovusPipelineCache {
         return benchmark?.trim()?.toLowerCase()
     }
 
-    private static void applyConfiguredBenchmark(FovusPipelineClient pipelineClient,
-                                                 FovusConfig fovusConfig,
-                                                 String pipelineName,
-                                                 String pipelineId,
-                                                 FovusPipeline pipeline) {
+    /** An update of a pipeline's benchmark takes no preset, so the preset of an existing pipeline cannot be changed. */
+    private static void warnIfPresetDiffers(FovusPipelineClient pipelineClient,
+                                            FovusConfig fovusConfig,
+                                            String pipelineId,
+                                            FovusPipeline pipeline,
+                                            boolean isBenchmarkUpdated) {
+        final configured = fovusConfig.getPreset()
+        if (!configured || !PRESET_CHECKED_PIPELINE_IDS.add(pipelineId)) {
+            return
+        }
+        final current = (isBenchmarkUpdated ? pipelineClient.getPipeline(fovusConfig, pipelineId) : pipeline).getPreset()
+        final wanted = scopeAndName(configured)
+        final reported = scopeAndName(current)
+        if (wanted.name == reported?.name && (!wanted.scope || !reported.scope || wanted.scope == reported.scope)) {
+            return
+        }
+        log.warn "[FOVUS] Pipeline ${pipeline.getName()} keeps the preset ${current ?: 'none'}: Fovus cannot change the preset " +
+                 "of an existing pipeline. To use `fovus.preset` ${configured}, set fovus.pipelineName to a new name."
+    }
+
+    /** @return whether an update was sent */
+    private static boolean applyConfiguredBenchmark(FovusPipelineClient pipelineClient,
+                                                    FovusConfig fovusConfig,
+                                                    String pipelineName,
+                                                    String pipelineId,
+                                                    FovusPipeline pipeline) {
         final target = benchmarkToApply(pipeline, fovusConfig.getBenchmark())
         if (!target || APPLIED_BENCHMARK_BY_PIPELINE_ID.get(pipelineId) == target) {
-            return
+            return false
         }
         final oldBenchmark = pipeline.describeBenchmark()
         final isChange = !isSameBenchmark(target, pipeline)
@@ -139,11 +162,13 @@ class FovusPipelineCache {
         if (isChange) {
             log.info "[FOVUS] Pipeline ${pipelineName}: benchmark changed from ${oldBenchmark} to ${target}"
         }
+        return true
     }
 
     @PackageScope
     static void resetForTest() {
         APPLIED_BENCHMARK_BY_PIPELINE_ID.clear()
+        PRESET_CHECKED_PIPELINE_IDS.clear()
     }
 
     static void updatePipelineCache(String pipelineName, String pipelineId) {

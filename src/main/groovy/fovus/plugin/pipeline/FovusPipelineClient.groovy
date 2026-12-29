@@ -59,6 +59,9 @@ class FovusPipelineClient {
         if (config.getBenchmark()) {
             command << '--benchmark' << config.getBenchmark()
         }
+        if (config.getPreset()) {
+            command << '--preset' << config.getPreset()
+        }
         appendRunMetadata(command, runCommand, config)
 
         def result = runCli(command, config.cliEnv())

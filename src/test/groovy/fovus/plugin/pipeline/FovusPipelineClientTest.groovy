@@ -72,6 +72,23 @@ class FovusPipelineClientTest extends Specification {
         client.captured.indexOf('--run-command') > 10
     }
 
+    def 'createPipeline should send the preset as its own option when the benchmark is #benchmark'() {
+        given:
+        def client = new CapturingClient()
+        def config = new FovusConfig([pipelineName: 'test-pipeline', cliPath: 'fovus', benchmark: benchmark, preset: preset])
+
+        when:
+        client.createPipeline(config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        client.captured[9..12] == ['--benchmark', 'acme/rnaseq', '--preset', 'fast']
+
+        where:
+        benchmark          | preset
+        'acme/rnaseq'      | 'fast'
+        'acme/rnaseq:fast' | null
+    }
+
     def 'createPipeline should send --json and no benchmark when none is set'() {
         given:
         def client = new CapturingClient()

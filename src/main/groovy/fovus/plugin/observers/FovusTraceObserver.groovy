@@ -5,6 +5,7 @@ import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
 import nextflow.Session
 import nextflow.exception.AbortOperationException
+import nextflow.processor.TaskConfig
 import nextflow.processor.TaskProcessor
 import fovus.plugin.FovusConfig
 import fovus.plugin.FovusExecutor
@@ -47,6 +48,7 @@ class FovusTraceObserver implements TraceObserverV2 {
     @PackageScope
     final Set<String> unresolvedBenchmarkProcesses = ConcurrentHashMap.newKeySet()
     private final Set<String> unnamedBenchmarkProcesses = ConcurrentHashMap.newKeySet()
+    private final Map<String, String> presetErrors = new ConcurrentHashMap<>()
 
     FovusTraceObserver(Session session) {
         this(session, FovusConfig.fromSession(session))
@@ -108,12 +110,41 @@ class FovusTraceObserver implements TraceObserverV2 {
 
             if (benchmarkKeyOf(ext, leftOutKeys) in leftOutKeys) {
                 unresolvedBenchmarkProcesses.add(process.getName())
-            } else if (!('jobConfigFile' in leftOutKeys)
-                    && !FovusJobConfig.namesBenchmark(ext, process.createTaskPreview().getConfig())) {
-                unnamedBenchmarkProcesses.add(process.getName())
+            } else if (!('jobConfigFile' in leftOutKeys)) {
+                final taskConfig = process.createTaskPreview().getConfig()
+                if (!('preset' in leftOutKeys)) {
+                    readPreset(ext, taskConfig, configuration)
+                }
+                if (!FovusJobConfig.namesBenchmark(ext, taskConfig)) {
+                    unnamedBenchmarkProcesses.add(process.getName())
+                }
             }
         } catch (Exception e) {
             log.warn "[FOVUS] Cannot read the resource configuration of process ${process?.getName()}: ${e.message}"
+        }
+    }
+
+    /**
+     * Pre-configuration needs the storage connectors and regions of a job. They come from the preset unless the ext
+     * sets them. A preset that cannot be used is kept, so the run stops before its first job.
+     */
+    private void readPreset(Map<String, Object> ext, TaskConfig taskConfig, ResourceConfiguration configuration) {
+        if (ext.jobConfigFile || taskConfig.get('jobConfigFile')) return
+
+        try {
+            final reference = FovusJobConfig.benchmarkReference(ext, taskConfig, configuration.processName)
+            if (!reference.preset) return
+
+            final presetConfig = FovusJobConfigBuilder.fromJsonString(
+                    jobClient.getPresetJobConfig(reference.benchmark, reference.preset))
+            if (configuration.storageConnectors == null) {
+                configuration.storageConnectors = presetConfig.storageConnectors ?: null
+            }
+            if (configuration.allowedRegionList == null) {
+                configuration.allowedRegionList = presetConfig.constraints?.jobConstraints?.allowedRegionList ?: null
+            }
+        } catch (Exception e) {
+            presetErrors.put(configuration.processName, e.message)
         }
     }
 
@@ -122,28 +153,29 @@ class FovusTraceObserver implements TraceObserverV2 {
         hasFlowError = false
         lastFlowErrorEvent = null
         final pipeline = pipelineClient.getPipeline()
-        if (stopWhenNoBenchmarkIsSet(pipeline)) return
+        final configurationError = presetErrors ? presetErrors.values().toSet().sort().join('\n') : findMissingBenchmarkError(pipeline)
+        if (configurationError) {
+            // Nextflow swallows an exception of an observer, so only an abort stops the run before its first job.
+            log.error configurationError
+            session.abort(new AbortOperationException(configurationError))
+            return
+        }
         sendPreConfigOnce(pipeline)
         pipelineClient.updatePipelineStatus(fovusConfig, pipeline, FovusPipelineStatus.RUNNING,
                                             session?.getCommandLine())
     }
 
     /**
-     * Stops the run before its first job when a process names no benchmark and its pipeline has none either. Only
-     * Fovus knows the benchmark of a reused or Fovus-hosted pipeline, and its answer is the same for every unnamed
-     * process, so one lookup is enough. Nextflow swallows an exception of an observer, hence the abort.
+     * The error for processes that name no benchmark when their pipeline has none either, else null. Only Fovus knows
+     * the benchmark of a reused or Fovus-hosted pipeline, and its answer is the same for every unnamed process, so one
+     * lookup is enough.
      */
-    private boolean stopWhenNoBenchmarkIsSet(FovusPipeline pipeline) {
-        if (unnamedBenchmarkProcesses.isEmpty()) return false
+    private String findMissingBenchmarkError(FovusPipeline pipeline) {
+        if (unnamedBenchmarkProcesses.isEmpty()) return null
 
         final processNames = unnamedBenchmarkProcesses.sort()
         final defaultConfig = jobClient.getDefaultJobConfig(null, pipeline.getPipelineId(), processNames.first())
-        if (!FovusJobConfig.isEmptyConfig(defaultConfig)) return false
-
-        final message = FovusJobConfig.missingBenchmarkMessage(processNames)
-        log.error message
-        session.abort(new AbortOperationException(message))
-        return true
+        return FovusJobConfig.isEmptyConfig(defaultConfig) ? FovusJobConfig.missingBenchmarkMessage(processNames) : null
     }
 
     /**
@@ -266,7 +298,7 @@ class FovusTraceObserver implements TraceObserverV2 {
 
     // Every ext key parseExtensionObject reads; a key missing here is never evaluated for pre-configuration.
     private static final Set<String> PRE_CONFIGURATION_EXT_KEYS = [
-            'benchmark', 'benchmarkingProfileName', 'jobConfigFile', 'allowPreemptible', 'computingDevice',
+            'benchmark', 'benchmarkingProfileName', 'preset', 'jobConfigFile', 'allowPreemptible', 'computingDevice',
             'enableHyperthreading', 'maxvCpu', 'maxGpu', 'minGpu', 'minGpuMemGiB', 'minvCpu', 'minvCpuMemGiB',
             'supportedCpuArchitectures', 'timeToCostPriorityRatio', 'isResumableWorkload',
             'isHybridStrategyAllowed', 'isMultiRegionScalingAllowed', 'walltimeHours', 'storageGiB',
@@ -289,7 +321,8 @@ class FovusTraceObserver implements TraceObserverV2 {
         final benchmarkName = ext.get(benchmarkKey)
         final isBlankName = benchmarkName instanceof CharSequence && benchmarkName.toString().isBlank()
         if (benchmarkName instanceof CharSequence && !isBlankName && ResourceConfiguration.isResolvedValue(benchmarkName)) {
-            resourceConfig.benchmarkingProfileName = benchmarkName.toString()
+            // Pre-configuration takes a benchmark without its preset.
+            resourceConfig.benchmarkingProfileName = benchmarkName.toString().split(':', 2).first()
         } else if (benchmarkName != null && !isBlankName) {
             leftOutKeys.add(benchmarkKey)
             log.warn "[FOVUS] Leaving ext.${benchmarkKey} of process ${processName} out of the pre-configuration: " +

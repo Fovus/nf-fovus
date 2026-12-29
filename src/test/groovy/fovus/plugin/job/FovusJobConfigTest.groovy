@@ -272,6 +272,103 @@ class FovusJobConfigTest extends Specification {
         payload(config).constraints.jobConstraints.benchmarkingProfileName == 'star-align'
     }
 
+    // What `fovus benchmark preset print` printed on Dev for a process benchmark, with other task values.
+    private static final String PRESET_CONFIG = '''{
+        "jobName": "e2e/star-job",
+        "environment": {"containerized": {"container": "Docker", "registryPassword": "", "registryUsername": "",
+                                          "imagePath": "ubuntu:22.04", "version": "22.04"}},
+        "constraints": {
+            "jobConstraints": {"allowPreemptible": true, "computingDevice": "cpu", "enableHyperthreading": false,
+                               "isHybridStrategyAllowed": false, "isResumableWorkload": false,
+                               "isSubjectToLicenseAvailability": false, "licenseTimeoutHours": 6,
+                               "supportedCpuArchitectures": ["x86-64"]},
+            "taskConstraints": {"isSingleThreadedTask": false, "maxGpu": 0, "maxvCpu": 32, "minGpu": 0, "minGpuMemGiB": 0,
+                                "minvCpu": 4, "minvCpuMemGiB": 16, "parallelismOptimization": false,
+                                "scalableParallelism": false, "storageGiB": 77, "walltimeHours": 5}},
+        "objective": {"timeToCostPriorityRatio": "0.9/0.1"},
+        "workload": {"outputFileList": ["*"], "outputFileOption": "include", "parallelismConfigFiles": [],
+                     "remoteInputsForAllTasks": [], "runCommand": "bash .command.sh"},
+        "isPostProcessingIncluded": false, "isSearchOutputKeywordsEnabled": false, "keywordSearchInput": [],
+        "storageConnectors": ["genomes"],
+        "benchmark": "e2e/star:@personal/fast"
+    }'''
+
+    def 'a job should start from the preset given by #description, with the ext values on top'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+
+        when:
+        final config = payload(new FovusJobConfig(jobClient, taskWith([ext: ext + [maxvCpu: 8]]), 'p-1', 'RNASEQ:ALIGN'))
+
+        then:
+        1 * jobClient.getPresetJobConfig('e2e/star', 'fast') >> PRESET_CONFIG
+        0 * jobClient.getDefaultJobConfig(*_)
+        config.constraints.taskConstraints.maxvCpu == 8
+        config.constraints.taskConstraints.storageGiB == 77
+        config.constraints.taskConstraints.walltimeHours == 5
+        config.objective.timeToCostPriorityRatio == '0.9/0.1'
+        config.storageConnectors == ['genomes']
+
+        and: 'the job names the plain benchmark, which the CLI also finds for a process benchmark, and records the preset'
+        config.constraints.jobConstraints.benchmarkingProfileName == 'e2e/star'
+        config.constraints.jobConstraints.qualifiedReference == '@workspace/e2e/star:@personal/fast'
+
+        where:
+        description                                   | ext
+        'ext.preset'                                  | [benchmark: 'e2e/star', preset: 'fast']
+        'ext.preset with ext.benchmarkingProfileName' | [benchmarkingProfileName: 'e2e/star', preset: 'fast']
+        'the name of ext.benchmark'                   | [benchmark: 'e2e/star:fast']
+        'a closure'                                   | [benchmark: 'e2e/star', preset: { 'fast' }]
+    }
+
+    def 'a job with no preset should record none'() {
+        given:
+        final jobClient = Mock(FovusJobClient) { getDefaultJobConfig(*_) >> EXPORTED_DEFAULT_CONFIG }
+
+        when:
+        final config = payload(new FovusJobConfig(jobClient, taskWith([ext: [benchmark: 'star']]), 'p-1', 'RNASEQ:ALIGN'))
+
+        then:
+        !config.constraints.jobConstraints.containsKey('qualifiedReference')
+    }
+
+    def 'ext.preset #description should stop with a clear error'() {
+        when:
+        new FovusJobConfig(Stub(FovusJobClient), taskWith([ext: ext]), 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        final error = thrown(IllegalArgumentException)
+        error.message.contains(expectedMessage)
+        error.message.contains('RNASEQ:ALIGN')
+
+        where:
+        description               | ext                                              || expectedMessage
+        'with no benchmark'       | [preset: 'fast']                                 || '`ext.preset` needs `ext.benchmark`'
+        'with Default'            | [benchmarkingProfileName: 'Default', preset: 'f'] || '`ext.preset` needs `ext.benchmark`'
+        'next to a named preset'  | [benchmark: 'star:cheap', preset: 'fast']        || 'not in both'
+    }
+
+    def 'a preset next to a job config file should go to the CLI, which puts the file on top of the preset'() {
+        given:
+        final jobConfigFile = workDir.resolve('job_config.json')
+        jobConfigFile.text = EXPORTED_DEFAULT_CONFIG.replace('Default CPU', fileBenchmark)
+        final jobClient = Mock(FovusJobClient)
+
+        when:
+        final config = payload(new FovusJobConfig(jobClient, taskWith([ext: ext + [jobConfigFile: jobConfigFile.toString()]]),
+                                                  'p-1', 'RNASEQ:ALIGN'))
+
+        then:
+        0 * jobClient._
+        config.constraints.jobConstraints.benchmarkingProfileName == expectedName
+
+        where:
+        fileBenchmark | ext                                 || expectedName
+        'star'        | [preset: 'fast']                    || 'star:fast'
+        'star'        | [benchmark: 'bwa', preset: 'fast']  || 'bwa:fast'
+        'star:cheap'  | [:]                                 || 'star:cheap'
+    }
+
     def 'the explicit benchmark name should come from #description'() {
         given:
         final jobClient = Mock(FovusJobClient)

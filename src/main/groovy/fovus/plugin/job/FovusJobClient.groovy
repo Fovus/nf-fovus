@@ -18,6 +18,7 @@ class FovusJobClient {
     private FovusJobConfig jobConfig
     private static final Map<String, Map> jobConfigCache = new ConcurrentHashMap<>()
     private static final long TTL_MS = 10 * 60 * 1000
+    private static final String ANSI_COLOR = /\u001B\[[0-9;]*m/
 
     FovusJobClient(FovusConfig config, FovusJobConfig jobConfig) {
         this.config = config
@@ -168,6 +169,29 @@ class FovusJobClient {
 
     protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
         return FovusUtil.executeCommand(command, env)
+    }
+
+    /**
+     * The job settings of a preset. {@code get-default-config} ignores a preset, and {@code job create} does not find
+     * the preset of a process benchmark by name, so the plugin reads the settings itself.
+     *
+     * @throws RuntimeException with the message of the CLI when the preset cannot be read
+     */
+    String getPresetJobConfig(String benchmark, String preset) {
+        final cacheKey = ['preset', benchmark, preset].toString()
+        final cached = jobConfigCache.get(cacheKey)
+        if (cached != null && System.currentTimeMillis() - (long) cached.timestamp < TTL_MS) {
+            return (String) cached.output
+        }
+
+        final result = runCli([config.getCliPath(), '--silence', 'benchmark', 'preset', 'print',
+                               '--benchmark', benchmark, '--preset', preset], config.cliEnv())
+        if (result.exitCode != 0) {
+            final error = config.redactSecret(result.error ?: '').replaceAll(ANSI_COLOR, '').split('Error: ').last().trim()
+            throw new RuntimeException("[FOVUS] Cannot read the preset ${preset} of benchmark ${benchmark}: ${error}")
+        }
+        jobConfigCache.put(cacheKey, [output: result.output, timestamp: System.currentTimeMillis()])
+        return result.output
     }
 
     /**

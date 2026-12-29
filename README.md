@@ -9,7 +9,8 @@ fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
     pipelineName = 'my-pipeline'                // required
     projectName  = 'my-project'                 // optional
-    benchmark = 'acme/rnaseq'  // the pipeline benchmark, needed unless every process names its own
+    benchmark    = 'acme/rnaseq'  // the pipeline benchmark, needed unless every process names its own
+    preset       = 'fast'  // optional, a preset of that benchmark
 }
 ```
 
@@ -36,6 +37,41 @@ so one of them can switch the benchmark the other is using.
 Fovus picks each process's benchmark in this order: the process's `ext.benchmark`, then the process
 map entry for the process's name, then the baseline. `ext.benchmark` used to be called
 `ext.benchmarkingProfileName`, which still works; when both are set, `ext.benchmark` wins.
+
+### Presets
+
+A preset is a named set of settings of one benchmark. Give it in its own option, or after a colon:
+
+```groovy
+fovus {
+    benchmark = 'acme/rnaseq'
+    preset    = 'fast'                   // the same as benchmark = 'acme/rnaseq:fast'
+}
+
+process {
+    withName: 'STAR_ALIGN' {
+        ext.benchmark = 'acme/star'
+        ext.preset    = '@personal/fast' // the same as ext.benchmark = 'acme/star:@personal/fast'
+        ext.maxvCpu   = 16               // ext values win over the preset
+    }
+}
+```
+
+Without a scope marker (`@fovus/`, `@workspace/` or `@personal/`), Fovus finds the preset by its name.
+A preset needs a benchmark next to it, and the run stops when it has none, when two presets are given
+or when a process names a preset that does not exist.
+
+- **`ext.preset`** sets the job settings of the process, such as its vCPUs, memory, walltime, container
+  and storage connectors. Any other `ext` value wins over the preset. With `ext.jobConfigFile`, the file
+  also wins over the preset; the preset of a pipeline's own process benchmark, such as
+  `acme/rnaseq/star`, does not work together with a job config file.
+- **`fovus.preset`** is sent when the plugin creates the pipeline, not on Fovus-hosted runs. For a local
+  run, Fovus records the preset on the pipeline but does not apply the process settings in it. To use
+  them, download the preset with `fovus benchmark preset download` and pass its config file to
+  `nextflow run` with `-c`, or set `ext.preset` on the processes.
+- Fovus cannot change the preset of an existing pipeline. A rerun that asks for another one logs a
+  warning and goes on with the preset the pipeline has. To use the new preset, set `fovus.pipelineName`
+  to a new name.
 
 When the default config of a benchmark has no time-to-cost priority ratio, the plugin uses `0.5/0.5`,
 the default of Fovus.
