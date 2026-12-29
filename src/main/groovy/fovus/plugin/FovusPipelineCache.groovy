@@ -2,9 +2,13 @@ package fovus.plugin
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.core.type.TypeReference
+import fovus.plugin.pipeline.FovusPipeline
 import fovus.plugin.pipeline.FovusPipelineClient
 import fovus.plugin.util.FovusEnvironment
+import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
+
+import java.util.concurrent.ConcurrentHashMap
 
 @Slf4j
 class FovusPipelineCache {
@@ -12,6 +16,12 @@ class FovusPipelineCache {
     private static final String PIPELINE_CACHE_FILE_PATH = ".fovus/pipeline_cache.json"
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
+
+    private static final String DEFAULT_PIPELINE_BENCHMARK = 'default/nextflow'
+
+    // Fovus may report an applied benchmark under another spelling, such as an alias, so the
+    // second lookup in a run cannot rely on `pipeline get` to see that the update already ran.
+    private static final ConcurrentHashMap<String, String> APPLIED_BENCHMARK_BY_PIPELINE_ID = new ConcurrentHashMap<>()
 
     static String getOrCreatePipelineId(FovusPipelineClient pipelineClient,
                                         FovusConfig fovusConfig,
@@ -47,6 +57,7 @@ class FovusPipelineCache {
             final existingPipelineStatus = existingPipeline.status.toString()
 
             if (existingPipelineStatus in ["CREATED", "COMPLETED", "RUNNING", "FAILED"]) {
+                applyConfiguredBenchmark(pipelineClient, fovusConfig, pipelineName, existingPipelineId, existingPipeline)
                 pipelineClient.setPipeline(pipelineName, existingPipelineId)
                 return existingPipelineId
             }
@@ -55,6 +66,77 @@ class FovusPipelineCache {
         def newPipelineId = pipelineClient.createPipeline(fovusConfig, pipelineName, runCommand)
         updatePipelineCache(pipelineName, newPipelineId)
         return newPipelineId
+    }
+
+    @PackageScope
+    static String benchmarkToApply(FovusPipeline pipeline, String configured) {
+        final pipelineHasBenchmark = hasBenchmark(pipeline)
+        if (!configured && !pipelineHasBenchmark) {
+            return null
+        }
+        final target = configured ?: DEFAULT_PIPELINE_BENCHMARK
+        if (!pipelineHasBenchmark) {
+            return target
+        }
+        return isSameBenchmark(target, pipeline) ? null : target
+    }
+
+    // Fovus keeps a pipeline's preset when only the preset changes, so presets are not compared. A scope
+    // is compared only when both sides name one.
+    private static boolean isSameBenchmark(String configured, FovusPipeline pipeline) {
+        final wanted = scopeAndName(configured)
+        final reported = scopeAndName(pipeline.benchmarkReference)
+        final namesMatch = wanted.name == toComparable(pipeline.benchmarkName) || wanted.name == reported?.name
+        return namesMatch && (!wanted.scope || !reported?.scope || wanted.scope == reported.scope)
+    }
+
+    // `[@fovus/|@workspace/]<benchmark>[:<preset>]`, lowercased
+    private static Map<String, String> scopeAndName(String reference) {
+        final benchmark = toComparable(FovusPipeline.withoutPreset(reference))
+        if (!benchmark) {
+            return null
+        }
+        final slash = benchmark.indexOf('/')
+        if (benchmark.startsWith('@') && slash > 0) {
+            return [scope: benchmark.substring(0, slash), name: benchmark.substring(slash + 1)]
+        }
+        return [scope: null, name: benchmark]
+    }
+
+    private static boolean hasBenchmark(FovusPipeline pipeline) {
+        return pipeline.benchmarkName || pipeline.benchmarkReference
+    }
+
+    private static String toComparable(String benchmark) {
+        return benchmark?.trim()?.toLowerCase()
+    }
+
+    private static void applyConfiguredBenchmark(FovusPipelineClient pipelineClient,
+                                                 FovusConfig fovusConfig,
+                                                 String pipelineName,
+                                                 String pipelineId,
+                                                 FovusPipeline pipeline) {
+        final target = benchmarkToApply(pipeline, fovusConfig.getBenchmark())
+        if (!target || APPLIED_BENCHMARK_BY_PIPELINE_ID.get(pipelineId) == target) {
+            return
+        }
+        final oldBenchmark = pipeline.describeBenchmark()
+        // With no old benchmark, describeBenchmark() gives `none`, which is not a benchmark the update accepts.
+        final keepOldBenchmarkAdvice = hasBenchmark(pipeline) ? "set fovus.benchmark to ${oldBenchmark}" : 'remove fovus.benchmark'
+        try {
+            pipelineClient.updatePipelineBenchmark(fovusConfig, pipelineId, target)
+        } catch (Exception e) {
+            throw new RuntimeException("[FOVUS] Cannot change the benchmark of pipeline ${pipelineName} (${pipelineId}) " +
+                    "from ${oldBenchmark} to ${target}: ${e.message?.trim()}. To run anyway, set fovus.pipelineName " +
+                    "to a new name, or ${keepOldBenchmarkAdvice}.", e)
+        }
+        APPLIED_BENCHMARK_BY_PIPELINE_ID.put(pipelineId, target)
+        log.info "[FOVUS] Pipeline ${pipelineName}: benchmark changed from ${oldBenchmark} to ${target}"
+    }
+
+    @PackageScope
+    static void resetForTest() {
+        APPLIED_BENCHMARK_BY_PIPELINE_ID.clear()
     }
 
     static void updatePipelineCache(String pipelineName, String pipelineId) {
