@@ -378,8 +378,8 @@ class FovusTraceObserverTest extends Specification {
         return processOn(name, ext, Mock(FovusExecutor))
     }
 
-    private TaskProcessor processOn(String name, Map ext, Executor executor) {
-        def taskConfig = new TaskConfig([ext: ext])
+    private TaskProcessor processOn(String name, Map ext, Executor executor, Map directives = [:]) {
+        def taskConfig = new TaskConfig([ext: ext] + directives)
         taskConfig.setContext([params: [:]])
         return Mock(TaskProcessor) {
             getName() >> name
@@ -646,6 +646,84 @@ class FovusTraceObserverTest extends Specification {
         [benchmark: 'star:fast']                                                                     | ['genomes'] | ['eu-west-1']
         [benchmark: 'star:fast', storageConnectors: [], allowedRegionList: ['us-east-1']]            | []          | ['us-east-1']
         [benchmark: 'star']                                                                          | null        | null
+    }
+
+    private static final String SIZED_PRESET_CONFIG = '''{
+        "constraints": {
+            "jobConstraints": {"computingDevice": "cpu + gpu", "supportedCpuArchitectures": ["x86-64"], "allowPreemptible": true,
+                "enableHyperthreading": true, "isHybridStrategyAllowed": true, "isMultiRegionScalingAllowed": true,
+                "isResumableWorkload": true, "isMemoryAutoRetryEnabled": true},
+            "taskConstraints": {"minvCpu": 2, "maxvCpu": 4, "minvCpuMemGiB": 8, "minGpu": 1, "maxGpu": 2, "minGpuMemGiB": 16,
+                "storageGiB": 7, "walltimeHours": 6}
+        },
+        "objective": {"timeToCostPriorityRatio": "0.9/0.1"}
+    }'''
+
+    private ResourceConfiguration preConfiguredWith(String presetConfig, Map ext, Map directives = [:]) {
+        def pipelineClient = Mock(FovusPipelineClient) { getPipeline() >> TEST_PIPELINE }
+        def jobClient = Stub(FovusJobClient) { getPresetJobConfig('star', 'fast') >> presetConfig }
+        List<ResourceConfiguration> sent = []
+        pipelineClient.preConfigResources(*_) >> { arguments -> sent.addAll(arguments[2] as List<ResourceConfiguration>) }
+        def observer = new FovusTraceObserver(Mock(Session), TEST_CONFIG, pipelineClient, jobClient)
+        observer.onProcessCreate(processOn('align', ext, Mock(FovusExecutor), directives))
+        observer.onFlowBegin()
+        assert sent.size() == 1
+        return sent[0]
+    }
+
+    def 'onFlowBegin should pre-configure the resources and the objective of the preset'() {
+        when:
+        def sent = preConfiguredWith(SIZED_PRESET_CONFIG, [benchmark: 'star:fast'])
+
+        then:
+        sent.timeToCostPriorityRatio == '0.9/0.1'
+        [sent.minvCpu, sent.maxvCpu, sent.minvCpuMemGiB] == [2, 4, 8]
+        [sent.minGpu, sent.maxGpu, sent.minGpuMemGiB] == [1, 2, 16]
+        [sent.storageGiB, sent.walltimeHours] == [7, 6]
+        sent.computingDevice == 'cpu + gpu'
+        sent.supportedCpuArchitectures == ['x86-64'] as String[]
+        [sent.allowPreemptible, sent.enableHyperthreading, sent.isHybridStrategyAllowed, sent.isMultiRegionScalingAllowed,
+         sent.isResumableWorkload, sent.isMemoryAutoRetryEnabled].every { it == true }
+    }
+
+    def 'onFlowBegin should pre-configure the ext values over those of the preset, also when they are false or zero'() {
+        when:
+        def sent = preConfiguredWith(SIZED_PRESET_CONFIG,
+                [benchmark: 'star:fast', timeToCostPriorityRatio: '0.2/0.8', minvCpu: 3, minGpu: 0, allowPreemptible: false])
+
+        then:
+        [sent.timeToCostPriorityRatio, sent.minvCpu, sent.minGpu, sent.allowPreemptible] == ['0.2/0.8', 3, 0, false]
+        [sent.maxvCpu, sent.maxGpu, sent.enableHyperthreading] == [4, 2, true]
+    }
+
+    def 'onFlowBegin should pre-configure the values a job sends for the settings its preset leaves out'() {
+        when:
+        def sent = preConfiguredWith('{"constraints": {"taskConstraints": {"minvCpu": 2}}}', [benchmark: 'star:fast'])
+
+        then:
+        [sent.minvCpu, sent.maxvCpu, sent.storageGiB] == [2, 192, 100]
+        sent.timeToCostPriorityRatio == '0.5/0.5'
+        sent.isMultiRegionScalingAllowed == false
+    }
+
+    def 'onFlowBegin should pre-configure #storageGiB GiB of storage with a preset, ext #ext and disk #disk'() {
+        expect:
+        preConfiguredWith(SIZED_PRESET_CONFIG, [benchmark: 'star:fast'] + ext, [disk: disk]).storageGiB == storageGiB
+
+        where:
+        ext              | disk              || storageGiB
+        [:]              | '50 GB'           || 50
+        [storageGiB: 20] | '50 GB'           || 20
+        [:]              | '100 MB'          || 7
+        [:]              | ({ meta.disk })   || 7
+    }
+
+    def 'onFlowBegin should leave the resources to Fovus when the process has no preset'() {
+        when:
+        def sent = preConfiguredWith(SIZED_PRESET_CONFIG, [benchmark: 'star'], [disk: '50 GB'])
+
+        then:
+        [sent.timeToCostPriorityRatio, sent.minvCpu, sent.storageGiB, sent.isMultiRegionScalingAllowed].every { it == null }
     }
 
     def 'onFlowBegin should stop the run when a preset cannot be used'() {

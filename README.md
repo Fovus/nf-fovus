@@ -200,6 +200,10 @@ connectors override the pipeline-wide ones in the payload, and a process that de
 pipeline-wide list; setting `ext.storageConnectors = []` on a process clears the pipeline-wide list
 for it, in the payload as well as on the job.
 
+When a process names a preset, the preset's settings are sent too, such as its time-to-cost ratio, vCPUs,
+memory and storage, so Fovus prepares the instance type the job will ask for. `ext` values win over the
+preset, and the `disk` directive wins over its storage. A value left out above falls back to the preset's.
+
 The payload follows the same precedence as the job, so connectors named in a process's
 `ext.jobConfigFile` are read from that file and sent too. Connectors that come from a benchmarking
 profile are not read locally - the profile name travels with the configuration, so Fovus resolves

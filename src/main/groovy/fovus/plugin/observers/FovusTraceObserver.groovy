@@ -125,8 +125,9 @@ class FovusTraceObserver implements TraceObserverV2 {
     }
 
     /**
-     * Pre-configuration needs the storage connectors and regions of a job. They come from the preset unless the ext
-     * sets them. A preset that cannot be used is kept, so the run stops before its first job.
+     * Fovus applies no preset to a pre-configuration, so the settings of the preset are sent with it. As for the job,
+     * the ext and the disk directive come first. A preset that cannot be used is kept, so the run stops before its
+     * first job.
      */
     private void readPreset(Map<String, Object> ext, TaskConfig taskConfig, ResourceConfiguration configuration) {
         if (ext.jobConfigFile || taskConfig.get('jobConfigFile')) return
@@ -137,14 +138,22 @@ class FovusTraceObserver implements TraceObserverV2 {
 
             final presetConfig = FovusJobConfigBuilder.fromJsonString(
                     jobClient.getPresetJobConfig(reference.benchmark, reference.preset))
-            if (configuration.storageConnectors == null) {
-                configuration.storageConnectors = presetConfig.storageConnectors ?: null
+            if (configuration.storageGiB == null) {
+                configuration.storageGiB = diskGiBOf(taskConfig)
             }
-            if (configuration.allowedRegionList == null) {
-                configuration.allowedRegionList = presetConfig.constraints?.jobConstraints?.allowedRegionList ?: null
-            }
+            configuration.fillUnsetFrom(presetConfig)
         } catch (Exception e) {
             presetErrors.put(configuration.processName, e.message)
+        }
+    }
+
+    // Null when the process has no disk directive, or one that needs the inputs of a task.
+    private static Integer diskGiBOf(TaskConfig taskConfig) {
+        try {
+            return taskConfig.getDisk()?.toGiga()?.toInteger() ?: null
+        } catch (Exception e) {
+            log.debug "[FOVUS] Cannot read the disk directive before its task starts: ${e.message}"
+            return null
         }
     }
 
