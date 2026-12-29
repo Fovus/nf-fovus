@@ -7,7 +7,7 @@ plugins { id 'nf-fovus' }
 
 fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
-    pipelineName = 'my-pipeline'                // required
+    pipelineName = 'my-pipeline'                // required for local runs, optional on Fovus-hosted ones
     projectName  = 'my-project'                 // optional
 }
 ```
