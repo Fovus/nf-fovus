@@ -241,9 +241,206 @@ class FovusJobConfigTest extends Specification {
                 config: new TaskConfig([ext: [jobConfigFile: jobConfigFile.toString(), allowedRegionList: { regions }]]))
 
         when:
-        final config = new FovusJobConfig(null, task)
+        final config = new FovusJobConfig(null, task, null, null)
 
         then:
         payload(config).constraints.jobConstraints.allowedRegionList == regions
+    }
+
+    private static final String EXPORTED_DEFAULT_CONFIG = '''{
+        "benchmark": "Default CPU",
+        "environment": {"containerized": {"container": "Docker", "version": "20.10.18", "imagePath": "ubuntu"}},
+        "constraints": {"jobConstraints": {"supportedCpuArchitectures": ["x86-64"]}, "taskConstraints": {}},
+        "objective": {},
+        "workload": {}
+    }'''
+
+    private TaskRun taskWith(Map taskConfig) {
+        return new TaskRun(name: 'align (1)', workDir: workDir, processor: Stub(TaskProcessor), config: new TaskConfig(taskConfig))
+    }
+
+    def 'ext.benchmark should pick the default config and become the job benchmark'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+        final task = taskWith([ext: [benchmark: 'star-align']])
+
+        when:
+        final config = new FovusJobConfig(jobClient, task, 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig('star-align', 'p-1', 'RNASEQ:ALIGN') >> EXPORTED_DEFAULT_CONFIG
+        payload(config).constraints.jobConstraints.benchmarkingProfileName == 'star-align'
+    }
+
+    def 'the explicit benchmark name should come from #description'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+        final task = taskWith(taskConfig)
+
+        when:
+        final config = new FovusJobConfig(jobClient, task, 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig(expectedName, 'p-1', 'RNASEQ:ALIGN') >> EXPORTED_DEFAULT_CONFIG
+        payload(config).constraints.jobConstraints.benchmarkingProfileName == expectedName
+
+        where:
+        description                                     | taskConfig                                                           | expectedName
+        'ext.benchmark over ext.benchmarkingProfileName' | [ext: [benchmark: 'a', benchmarkingProfileName: 'b']]                | 'a'
+        'ext.benchmarkingProfileName alone'              | [ext: [benchmarkingProfileName: 'b']]                                | 'b'
+        'ext.benchmarkingProfileName when ext.benchmark is blank' | [ext: [benchmark: ' ', benchmarkingProfileName: 'b']]      | 'b'
+        'the task config benchmarkingProfileName alone'  | [benchmarkingProfileName: 'c']                                       | 'c'
+        'ext.benchmarkingProfileName over the task config' | [ext: [benchmarkingProfileName: 'b'], benchmarkingProfileName: 'c'] | 'b'
+    }
+
+    def 'a process with no benchmark should ask for the default config with a null name and send no benchmark'() {
+        given:
+        final jobClient = Mock(FovusJobClient)
+        final task = taskWith([:])
+
+        when:
+        final config = new FovusJobConfig(jobClient, task, 'p-1', 'RNASEQ:ALIGN')
+
+        then:
+        1 * jobClient.getDefaultJobConfig(null, 'p-1', 'RNASEQ:ALIGN') >> EXPORTED_DEFAULT_CONFIG
+        !payload(config).constraints.jobConstraints.containsKey('benchmarkingProfileName')
+    }
+
+    def 'a job config file benchmark should be kept when no explicit name is set'() {
+        given:
+        final jobConfigFile = workDir.resolve('job_config.json')
+        jobConfigFile.text = '''{
+            "environment": {"containerized": {"container": "Docker", "version": "20.10.18", "imagePath": "ubuntu"}},
+            "constraints": {"jobConstraints": {"supportedCpuArchitectures": ["x86-64"], "benchmarkingProfileName": "from-file"}, "taskConstraints": {}},
+            "objective": {},
+            "workload": {}
+        }'''
+        final task = taskWith([ext: [jobConfigFile: jobConfigFile.toString()]])
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'from-file'
+    }
+
+    private String fileJobConstraintBenchmark = ''
+
+    private TaskRun taskWithJobConfigFile(String benchmarkFields, Map ext = [:]) {
+        final jobConfigFile = workDir.resolve('exported_job_config.json')
+        jobConfigFile.text = """{
+            ${benchmarkFields}
+            "environment": {"containerized": {"container": "Docker", "version": "20.10.18", "imagePath": "ubuntu"}},
+            "constraints": {"jobConstraints": {"supportedCpuArchitectures": ["x86-64"]${fileJobConstraintBenchmark}}, "taskConstraints": {}},
+            "objective": {},
+            "workload": {}
+        }"""
+        return taskWith([ext: ext + [jobConfigFile: jobConfigFile.toString()]])
+    }
+
+    def 'the top-level benchmark of an exported job config file should become the job benchmark'() {
+        given:
+        final task = taskWithJobConfigFile('"benchmark": "@workspace/rnaseq:fast",')
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == '@workspace/rnaseq:fast'
+    }
+
+    def 'the job constraints benchmark of a job config file should win over its top-level benchmark'() {
+        given:
+        fileJobConstraintBenchmark = ', "benchmarkingProfileName": "from-constraints"'
+        final task = taskWithJobConfigFile('"benchmark": "top-level",')
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'from-constraints'
+    }
+
+    def 'a job config file with no benchmark should send none'() {
+        given:
+        final task = taskWithJobConfigFile('')
+
+        expect:
+        !payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.containsKey('benchmarkingProfileName')
+    }
+
+    def 'ext.benchmark should win over the benchmark of a job config file'() {
+        given:
+        final task = taskWithJobConfigFile('"benchmark": "top-level",', [benchmark: 'explicit'])
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'explicit'
+    }
+
+    def 'the benchmark of the job config example the Fovus CLI ships should become the job benchmark'() {
+        given: 'fovus_provided_configs/FOVUS_example_job_config_containerized.json of Fovus CLI 2.0.74, the shape the CLI export of a default config has'
+        // Without its "keywordSearchInput": [], a list form this plugin's mapping does not read yet.
+        final jobConfigFile = workDir.resolve('FOVUS_example_job_config_containerized.json')
+        jobConfigFile.text = '''{
+  "scheduledAt": "2022-03-31T15:00:00-07:00",
+  "benchmark": "default/cpu",
+  "environment": {
+    "containerized": {
+      "container": "Apptainer",
+      "version": "1.3.4",
+      "imagePath": "shub://GodloveD/lolcow",
+      "registryUsername": "",
+      "registryPassword": ""
+    }
+  },
+  "constraints": {
+    "jobConstraints": {
+      "computingDevice": "cpu",
+      "supportedCpuArchitectures": [
+        "x86-64",
+        "arm-64"
+      ],
+      "isHybridStrategyAllowed": false,
+      "isMultiRegionScalingAllowed": true,
+      "isMemoryAutoRetryEnabled": false,
+      "isMemoryCheckpointingEnabled": false,
+      "enableHyperthreading": false,
+      "allowPreemptible": false,
+      "isResumableWorkload": false,
+      "isSubjectToLicenseAvailability": false,
+      "isComputeNodeReuseEnabled": false
+    },
+    "taskConstraints": {
+      "minvCpu": 1,
+      "maxvCpu": 192,
+      "minvCpuMemGiB": 1,
+      "minGpu": 0,
+      "maxGpu": 0,
+      "minGpuMemGiB": 0,
+      "storageGiB": 1,
+      "walltimeHours": 1,
+      "isSingleThreadedTask": false,
+      "scalableParallelism": false,
+      "parallelismOptimization": false
+    }
+  },
+  "objective": {
+    "timeToCostPriorityRatio": "0.9/0.1"
+  },
+  "workload": {
+    "parallelismConfigFiles": [
+      "config*/*.adm",
+      "input/*.config"
+    ],
+    "runCommand": "Apptainer exec --bind $PWD:/container_workspace --home /container_workspace --nv [user_options]  [user_cmd_to_run]",
+    "outputFileOption": "include",
+    "outputFileList": [
+      "*"
+    ]
+  },
+  "isPostProcessingIncluded": true,
+  "postProcessingInfo": {
+    "postProcessingRunCommand": "./post.sh",
+    "postProcessingStorageGiB": 1,
+    "postProcessingTaskName": "Post Processing",
+    "postProcessingWalltimeHours": 1
+  },
+  "storageConnectors": []
+}'''
+        final task = taskWith([ext: [jobConfigFile: jobConfigFile.toString()]])
+
+        expect:
+        payload(new FovusJobConfig(null, task, null, null)).constraints.jobConstraints.benchmarkingProfileName == 'default/cpu'
     }
 }

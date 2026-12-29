@@ -24,6 +24,10 @@ class FovusTaskHandlerTest extends Specification {
     @TempDir
     Path workDir
 
+    def setup() {
+        FovusJobClient.jobConfigCache.clear()
+    }
+
     /** A handler for a submitted, running task whose Fovus task reports {@code fovusStatus}. */
     private FovusTaskHandler runningHandler(FovusTaskStatus fovusStatus) {
         final handler = newHandler()
@@ -53,9 +57,10 @@ class FovusTaskHandlerTest extends Specification {
         return submitted(new FovusTaskHandler(array, newExecutor()))
     }
 
-    private static FovusExecutor newExecutor() {
+    private FovusExecutor newExecutor() {
         final executor = new FovusExecutor()
         executor.fovusConfig = new FovusConfig()
+        executor.pipelineClient = Stub(FovusPipelineClient) { getPipeline() >> new FovusPipeline('test', 'p-1') }
         return executor
     }
 
@@ -311,7 +316,6 @@ class FovusTaskHandlerTest extends Specification {
     /** An executor whose pipeline is {@code p-1}, with a stand-in storage, so a handler can submit. */
     private FovusExecutor submittingExecutor() {
         final executor = newExecutor()
-        executor.pipelineClient = Stub(FovusPipelineClient) { getPipeline() >> new FovusPipeline('test', 'p-1') }
         executor.workDirStorage = Stub(WorkDirStorage) { remotePath(_) >> { Path path -> path } }
         return executor
     }
@@ -351,6 +355,52 @@ class FovusTaskHandlerTest extends Specification {
 
         then:
         1 * handler.jobClient.createJob(_, _, 'p-1', _, _, true, FASTQC) >> 'job-1'
+    }
+
+    def 'a task with no benchmark anywhere should never send a Default benchmark to the CLI'() {
+        given:
+        final defaultConfig = workDir.resolve('default_config.json')
+        defaultConfig.text = '''{
+            "benchmark": "Default CPU",
+            "environment": {"containerized": {"container": "Docker", "version": "20.10.18", "imagePath": "ubuntu"}},
+            "constraints": {"jobConstraints": {}, "taskConstraints": {}},
+            "objective": {},
+            "workload": {}
+        }'''
+        final argumentLog = workDir.resolve('arguments.log')
+        final fakeCli = workDir.resolve('fake-fovus')
+        fakeCli.text = "#!/bin/sh\nfor argument in \"\$@\"; do echo \"\$argument\" >> '${argumentLog}'; done\ncat '${defaultConfig}'\n"
+        fakeCli.toFile().setExecutable(true)
+        final executor = submittingExecutor()
+        executor.fovusConfig = new FovusConfig([pipelineName: 'test', cliPath: fakeCli.toString()])
+        final task = new TaskRun(name: 'NFCORE_RNASEQ:RNASEQ:FASTQC (1)', workDir: workDir,
+                processor: Stub(TaskProcessor) { getName() >> FASTQC }, config: new TaskConfig([:]))
+
+        when:
+        new FovusTaskHandler(task, executor)
+
+        then:
+        final arguments = argumentLog.readLines()
+        arguments.containsAll(['get-default-config', '--pipeline-id', 'p-1', '--process', FASTQC])
+        arguments.every { !it.startsWith('Default') }
+        !arguments.contains('--benchmarking-profile-name')
+    }
+
+    def 'submit should pass no Default benchmark to job create when the task names none'() {
+        given:
+        final executor = submittingExecutor()
+        final task = new TaskRun(name: 'NFCORE_RNASEQ:RNASEQ:FASTQC (1)', workDir: workDir,
+                processor: Stub(TaskProcessor) { getName() >> FASTQC },
+                config: new TaskConfig([ext: [jobConfigFile: newHandler().task.config.ext.jobConfigFile]]))
+        final handler = handlerOf(task, executor)
+        List createJobArguments = []
+
+        when:
+        handler.submit()
+
+        then:
+        1 * handler.jobClient.createJob(*_) >> { arguments -> createJobArguments = arguments; 'job-1' }
+        createJobArguments.every { !(it instanceof String) || !it.startsWith('Default') }
     }
 
     def 'a queued task should fail on its own after 30 failed job status lookups in a row'() {
