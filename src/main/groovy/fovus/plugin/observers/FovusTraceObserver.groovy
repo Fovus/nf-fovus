@@ -18,7 +18,10 @@ import fovus.plugin.pipeline.FovusPipeline
 import fovus.plugin.pipeline.FovusPipelineClient
 import fovus.plugin.pipeline.FovusPipelineStatus
 import fovus.plugin.pipeline.ResourceConfiguration
+import fovus.plugin.nio.FovusFileSystemProvider
 import fovus.plugin.nio.FovusPath
+import fovus.plugin.nio.LibraryLister
+import fovus.plugin.storage.CliLibraryLister
 import fovus.plugin.storage.WorkDirStorage
 import fovus.plugin.storage.WorkDirStorageFactory
 import fovus.plugin.util.FovusEnvironment
@@ -74,6 +77,7 @@ class FovusTraceObserver implements TraceObserverV2 {
                                                                     fovusConfig.getPipelineName(), session?.getCommandLine())
 
         final isHostedMode = FovusEnvironment.isHostedMode()
+        attachMountModeLibraryListing(session?.getWorkDir(), isHostedMode, new CliLibraryLister(fovusConfig))
         prepareDirectModeStorage(session?.getWorkDir(), isHostedMode, pipelineId,
                 { Path workDir -> WorkDirStorageFactory.create(workDir, isHostedMode, fovusConfig) } as Function<Path, WorkDirStorage>)
     }
@@ -92,6 +96,17 @@ class FovusTraceObserver implements TraceObserverV2 {
                                          Function<Path, WorkDirStorage> storageFactory) {
         if (isHostedMode || !(workDir instanceof FovusPath)) return
         storageFactory.apply(workDir).prepare(pipelineId)
+    }
+
+    /**
+     * Mount mode outside Fovus: list the Library from the start, so the script can check a {@code fovus://} Library
+     * input before the executor registers. Direct mode attaches it with the S3 client, and on the pipeline host the
+     * Library is mounted.
+     */
+    @PackageScope
+    static void attachMountModeLibraryListing(Path workDir, boolean isHostedMode, LibraryLister lister) {
+        if (isHostedMode || workDir == null || workDir instanceof FovusPath) return
+        FovusFileSystemProvider.installed().attachLibraryLister(lister)
     }
 
     /**
