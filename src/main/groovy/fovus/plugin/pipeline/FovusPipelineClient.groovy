@@ -1,5 +1,6 @@
 package fovus.plugin.pipeline
 
+import groovy.json.JsonException
 import groovy.json.JsonGenerator
 import groovy.json.JsonSlurper
 import groovy.transform.CompileStatic
@@ -54,7 +55,13 @@ class FovusPipelineClient {
 
     String createPipeline(FovusConfig config, String name, String runCommand) {
         def command = [config.getCliPath(), '--silence', 'pipeline', 'create', '--name', name, '--workflow-host',
-                       'local']
+                       'local', '--json']
+        if (config.getBenchmark()) {
+            command << '--benchmark' << config.getBenchmark()
+        }
+        if (config.getPreset()) {
+            command << '--preset' << config.getPreset()
+        }
         if (config.getShareWithAdministrators()) {
             command << '--share-with-administrators'
         }
@@ -65,17 +72,40 @@ class FovusPipelineClient {
         if (result.exitCode != 0) {
             throw new RuntimeException("Failed to create Fovus pipeline: ${config.redactSecret(result.error)}")
         }
-        def slurper = new JsonSlurper()
-        // Parse the string. JsonSlurper is often lenient with single quotes.
-        log.debug "[FOVUS] Output: ${config.redactSecret(result.output.trim().split('\n')[-1])}"
-
-        def dataObject = slurper.parseText((result.output.trim().split('\n')[-1]).replaceAll("'", '"')) as Map
-        def pipelineId = dataObject.get("pipelineId") as String
+        def pipelineId = parsePipelineId(result.output, config)
 
         log.debug "[FOVUS] Pipeline created with ID: $pipelineId"
 
         this.pipeline = new FovusPipeline(name, pipelineId)
 
+        return pipelineId
+    }
+
+    String readCliVersion(FovusConfig config) {
+        try {
+            final result = runCli([config.getCliPath(), '--version'], config.cliEnv())
+            return result.exitCode == 0 ? result.output?.trim() : null
+        } catch (Exception e) {
+            log.debug "[FOVUS] Could not run ${config.getCliPath()} --version: ${e.message}"
+            return null
+        }
+    }
+
+    private static String parsePipelineId(String output, FovusConfig config) {
+        String pipelineId = null
+        Exception cause = null
+        if (output?.trim()) {
+            try {
+                pipelineId = (new JsonSlurper().parseText(output.trim()) as Map).get('pipelineId') as String
+            } catch (JsonException | ClassCastException e) {
+                cause = e
+            }
+        }
+        if (!pipelineId) {
+            throw new RuntimeException(
+                    "[FOVUS] Cannot read the pipeline ID from fovus pipeline create: ${config.redactSecret(output ?: '').take(200)}",
+                    cause)
+        }
         return pipelineId
     }
 
@@ -107,13 +137,27 @@ class FovusPipelineClient {
         }
 
         final jsonData = new JsonSlurper().parseText(result.output)
+        final benchmark = jsonData["benchmark"]
+        final benchmarkFields = benchmark instanceof Map ? benchmark as Map : [:]
         final pipeline = new FovusPipeline(
                 jsonData["name"] as String,
                 jsonData["pipelineId"] as String,
-                jsonData["status"] as FovusPipelineStatus
+                jsonData["status"] as FovusPipelineStatus,
+                benchmarkFields["benchmarkName"] as String,
+                benchmarkFields["qualifiedReference"] as String
         )
 
         return pipeline
+    }
+
+    void updatePipelineBenchmark(FovusConfig config, String pipelineId, String benchmark) {
+        def command = [config.getCliPath(), '--silence', 'pipeline', 'update', '--pipeline-id', pipelineId,
+                       '--benchmark', benchmark]
+
+        def result = runCli(command, config.cliEnv())
+        if (result.exitCode != 0) {
+            throw new RuntimeException("Failed to update Fovus pipeline benchmark: ${config.redactSecret(result.error)}")
+        }
     }
 
     void setPipeline(String pipelineName, String pipelineId) {
@@ -127,7 +171,15 @@ class FovusPipelineClient {
     void preConfigResources(FovusConfig config, FovusPipeline pipeline, List<ResourceConfiguration> configurations,
                             String nextflowConfig) {
         def jsonGenerator = new JsonGenerator.Options().excludeNulls().build()
-        def configurationsJson = jsonGenerator.toJson(configurations)
+        def resolvedConfigurations = []
+        configurations.eachWithIndex { configuration, index ->
+            if (configuration.hasOnlyResolvedValues()) {
+                resolvedConfigurations << configuration
+            } else {
+                log.warn "[FOVUS] Skipping resource configuration #${index + 1}: it still holds an unresolved Nextflow config closure"
+            }
+        }
+        def configurationsJson = jsonGenerator.toJson(resolvedConfigurations)
 
         def command = [
                 config.getCliPath(),

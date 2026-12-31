@@ -61,4 +61,50 @@ class FovusConfigTest extends Specification {
         def e = thrown(IllegalArgumentException)
         e.message.contains('fovus.shareWithAdministrators')
     }
+
+    def 'benchmark #benchmark with preset #preset should be read as #expectedBenchmark and #expectedPreset'() {
+        when:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: benchmark, preset: preset])
+
+        then:
+        config.benchmark == expectedBenchmark
+        config.preset == expectedPreset
+
+        where:
+        benchmark                             | preset             || expectedBenchmark   | expectedPreset
+        'acme/rnaseq'                         | null               || 'acme/rnaseq'       | null
+        'acme/rnaseq'                         | ' fast '           || 'acme/rnaseq'       | 'fast'
+        'acme/rnaseq'                         | ' '                || 'acme/rnaseq'       | null
+        'acme/rnaseq:fast'                    | null               || 'acme/rnaseq'       | 'fast'
+        '@workspace/rnaseq : @personal/fast'  | null               || '@workspace/rnaseq' | '@personal/fast'
+        null                                  | null               || null                | null
+    }
+
+    def 'a preset that #description should stop with a clear error'() {
+        when:
+        new FovusConfig([pipelineName: 'test-pipeline'] + settings)
+
+        then:
+        def error = thrown(IllegalArgumentException)
+        error.message.contains(expectedMessage)
+
+        where:
+        description              | settings                                      || expectedMessage
+        'has no benchmark'       | [preset: 'fast']                              || '`fovus.preset` needs `fovus.benchmark`'
+        'is given twice'         | [benchmark: 'rnaseq:fast', preset: 'cheap']   || 'not in both'
+        'is empty after a colon' | [benchmark: 'rnaseq:']                        || 'has no preset after the colon'
+        'has no name before it'  | [benchmark: ':fast']                          || 'needs `fovus.benchmark`'
+    }
+
+    def 'benchmark should be trimmed, and blank or absent should become null'() {
+        expect:
+        new FovusConfig([pipelineName: 'test-pipeline'] + extra).benchmark == expected
+
+        where:
+        extra                          | expected
+        [benchmark: 'acme/rnaseq']     | 'acme/rnaseq'
+        [benchmark: '  acme/rnaseq  '] | 'acme/rnaseq'
+        [benchmark: '  ']              | null
+        [:]                            | null
+    }
 }

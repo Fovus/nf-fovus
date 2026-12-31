@@ -1,5 +1,6 @@
 package fovus.plugin
 
+import fovus.plugin.util.BenchmarkReference
 import fovus.plugin.util.FovusEnvironment
 import groovy.transform.CompileStatic
 import jdk.jfr.Description
@@ -18,6 +19,7 @@ import nextflow.config.spec.ScopeName
  *
  * fovus {
  *     cliPath = '/opt/miniconda3/bin/fovus'
+ *     benchmark = 'acme/rnaseq'
  * }
  */
 @ScopeName('fovus')
@@ -58,6 +60,22 @@ class FovusConfig implements ConfigScope {
     """)
     final public boolean shareWithAdministrators
 
+    @ConfigOption
+    @Description("""
+        (Optional) The pipeline benchmark reference (a name, an alias or `default/nextflow`) sent when the plugin
+        creates the pipeline, and applied by updating the pipeline when a rerun reuses it with a different benchmark.
+        It is not sent on Fovus-hosted runs. Without it, each process needs its own `ext.benchmark`.
+    """)
+    final public String benchmark
+
+    @ConfigOption
+    @Description("""
+        (Optional) The preset of `fovus.benchmark` to create the pipeline with, optionally with a scope marker, such
+        as `@personal/fast`. Default: your own default preset of the benchmark, else `default`. The preset of an
+        existing pipeline cannot be changed. It is not sent on Fovus-hosted runs.
+    """)
+    final public String preset
+
     @Description('(Optional) Non-interactive Fovus CLI authentication for automated runs. See `fovus.auth`.')
     final public FovusAuthConfig auth
 
@@ -79,6 +97,9 @@ class FovusConfig implements ConfigScope {
         }
 
         this.projectName = config.projectName ?: null
+        final reference = BenchmarkReference.of(config.benchmark, config.preset, 'fovus')
+        this.benchmark = reference.benchmark
+        this.preset = reference.preset
 
         final shareWithAdministrators = config.shareWithAdministrators
         if (shareWithAdministrators != null && !(shareWithAdministrators instanceof Boolean)) {
@@ -94,6 +115,10 @@ class FovusConfig implements ConfigScope {
     String getPipelineName() { pipelineName }
 
     boolean getShareWithAdministrators() { shareWithAdministrators }
+
+    String getBenchmark() { benchmark }
+
+    String getPreset() { preset }
 
     FovusAuthConfig getAuth() { auth }
 

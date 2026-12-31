@@ -2,6 +2,7 @@ package fovus.plugin.storage
 
 import fovus.plugin.nio.FovusFileSystemProvider
 import fovus.plugin.nio.FovusPath
+import fovus.plugin.nio.LibraryLister
 import fovus.plugin.nio.StorageTestSupport
 import fovus.plugin.s3.FovusS3Client
 import fovus.plugin.s3.FovusStorageCredentialsSource
@@ -26,7 +27,7 @@ class DirectWorkDirStorageTest extends Specification {
             head('files/data/in.txt') >> new S3Entry('files/data/in.txt', 5L, null, false)
         }
         def connector = Mock(S3Connector)
-        def storage = new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector)
+        def storage = new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector, Stub(LibraryLister))
 
         when:
         storage.prepare('p-1-user')
@@ -38,6 +39,24 @@ class DirectWorkDirStorageTest extends Specification {
         Files.size(files.getPath('/fovus-storage/files/data/in.txt')) == 5
     }
 
+    def 'prepare should attach the Library listing, so a Library file is found without a mount'() {
+        given:
+        def fs = StorageTestSupport.fileSystem()
+        def provider = (FovusFileSystemProvider) fs.provider()
+        def library = provider.newFileSystem(URI.create('fovus:///fovus-storage/library'), [:])
+        def connector = Stub(S3Connector) { connect('p-1-user') >> Stub(FovusS3Client) }
+        def lister = Mock(LibraryLister)
+
+        when:
+        new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector, lister).prepare('p-1-user')
+        def size = Files.size(library.getPath('/fovus-storage/library/shared/ref.fa'))
+
+        then:
+        1 * lister.list('/fovus-storage/library/shared/') >>
+                '[{"name": "ref.fa", "relativePath": "ref.fa", "type": "file", "size": 4, "lastModified": "2026-12-01T10:00:00Z"}]'
+        size == 4
+    }
+
     def 'a second prepare should keep the attached client and not fetch credentials again'() {
         given:
         def fs = StorageTestSupport.fileSystem()
@@ -45,8 +64,8 @@ class DirectWorkDirStorageTest extends Specification {
         def root = (FovusPath) fs.getPath('/fovus-storage/pipelines')
 
         when: 'the trace observer prepares at flow creation, then the executor when it registers'
-        new DirectWorkDirStorage(root, connector).prepare('p-1-user')
-        new DirectWorkDirStorage(root, connector).prepare('p-1-user')
+        new DirectWorkDirStorage(root, connector, Stub(LibraryLister)).prepare('p-1-user')
+        new DirectWorkDirStorage(root, connector, Stub(LibraryLister)).prepare('p-1-user')
 
         then:
         1 * connector.connect('p-1-user') >> Stub(FovusS3Client)
@@ -60,7 +79,7 @@ class DirectWorkDirStorageTest extends Specification {
         def connector = Stub(S3Connector) { connect('p-1-user') >> client }
 
         when:
-        new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector).prepare('p-1-user')
+        new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector, Stub(LibraryLister)).prepare('p-1-user')
 
         then: 'one listing with the read token, then the work folder marker with the write token'
         1 * client.hasChildren('pipelines/p-1-user/')
@@ -81,7 +100,7 @@ class DirectWorkDirStorageTest extends Specification {
         def connector = Stub(S3Connector) { connect('p-1-user') >> client }
 
         when:
-        new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector).prepare('p-1-user')
+        new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), connector, Stub(LibraryLister)).prepare('p-1-user')
 
         then:
         def e = thrown(AbortOperationException)
@@ -98,7 +117,7 @@ class DirectWorkDirStorageTest extends Specification {
         def root = (FovusPath) StorageTestSupport.fileSystem().getPath('/fovus-storage/pipelines')
 
         when:
-        new DirectWorkDirStorage(root, connector).prepare('p-1-user')
+        new DirectWorkDirStorage(root, connector, Stub(LibraryLister)).prepare('p-1-user')
 
         then:
         def e = thrown(AbortOperationException)
@@ -108,7 +127,7 @@ class DirectWorkDirStorageTest extends Specification {
     def 'Fovus paths are local to direct mode and are already compute-node paths'() {
         given:
         def fs = StorageTestSupport.fileSystem()
-        def storage = new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), Stub(S3Connector))
+        def storage = new DirectWorkDirStorage((FovusPath) fs.getPath('/fovus-storage/pipelines'), Stub(S3Connector), Stub(LibraryLister))
 
         expect:
         storage.isForeignFile(Path.of('/home/me/input.txt'))
