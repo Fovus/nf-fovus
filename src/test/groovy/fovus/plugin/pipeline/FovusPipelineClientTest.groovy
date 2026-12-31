@@ -20,7 +20,11 @@ class FovusPipelineClientTest extends Specification {
     private static class CapturingClient extends FovusPipelineClient {
         List<String> captured
         Map<String, String> capturedEnv
-        String output = "{'pipelineId': 'p-123'}"
+        String output = """{
+  "pipelineId": "p-123",
+  "name": "test-pipeline",
+  "status": "created"
+}"""
 
         @Override
         protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
@@ -53,6 +57,78 @@ class FovusPipelineClientTest extends Specification {
         and:
         flagValue(client.captured, '--workflow-manager-version') == BuildInfo.version
         flagValue(client.captured, '--run-command') == RUN_COMMAND
+    }
+
+    def 'createPipeline should send the benchmark right after the workflow host, before run metadata'() {
+        given:
+        def client = new CapturingClient()
+        def config = new FovusConfig([pipelineName: 'test-pipeline', cliPath: 'fovus', benchmark: 'acme/rnaseq'])
+
+        when:
+        client.createPipeline(config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        client.captured[6..10] == ['--workflow-host', 'local', '--json', '--benchmark', 'acme/rnaseq']
+        client.captured.indexOf('--run-command') > 10
+    }
+
+    def 'createPipeline should send the preset as its own option when the benchmark is #benchmark'() {
+        given:
+        def client = new CapturingClient()
+        def config = new FovusConfig([pipelineName: 'test-pipeline', cliPath: 'fovus', benchmark: benchmark, preset: preset])
+
+        when:
+        client.createPipeline(config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        client.captured[9..12] == ['--benchmark', 'acme/rnaseq', '--preset', 'fast']
+
+        where:
+        benchmark          | preset
+        'acme/rnaseq'      | 'fast'
+        'acme/rnaseq:fast' | null
+    }
+
+    def 'createPipeline should send --json and no benchmark when none is set'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.createPipeline(TEST_CONFIG, 'test-pipeline')
+
+        then:
+        client.captured[6..8] == ['--workflow-host', 'local', '--json']
+        !client.captured.contains('--benchmark')
+    }
+
+    def 'createPipeline should fail naming the output when no pipeline ID can be read'() {
+        given:
+        def client = new CapturingClient()
+        client.output = output
+
+        when:
+        client.createPipeline(TEST_CONFIG, 'test-pipeline')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.startsWith('[FOVUS] Cannot read the pipeline ID from fovus pipeline create:')
+
+        where:
+        output << ['Pipeline x created.', '', '{"name": "x"}']
+    }
+
+    def 'createPipeline should redact the token and cut the output in the unreadable-ID error'() {
+        given:
+        def client = new CapturingClient()
+        client.output = 'pat-secret-value ' + ('x' * 300)
+
+        when:
+        client.createPipeline(AUTH_CONFIG, 'test-pipeline')
+
+        then:
+        def e = thrown(RuntimeException)
+        !e.message.contains('pat-secret-value')
+        e.message.length() < 300
     }
 
     def 'createPipeline should omit the run command when there is none'() {
@@ -94,6 +170,82 @@ class FovusPipelineClientTest extends Specification {
         !client.captured.contains('--run-command')
         flagValue(client.captured, '--status') == 'COMPLETED'
         flagValue(client.captured, '--workflow-manager-version') == BuildInfo.version
+    }
+
+    def 'getPipeline should read the benchmark name and qualified reference'() {
+        given:
+        def client = new CapturingClient()
+        client.output = '{"pipelineId":"p-1","name":"x","status":"COMPLETED",' +
+                '"benchmark":{"benchmarkName":"rnaseq","qualifiedReference":"@workspace/rnaseq:@workspace/default"}}'
+
+        when:
+        def pipeline = client.getPipeline(TEST_CONFIG, 'p-1')
+
+        then:
+        pipeline.benchmarkName == 'rnaseq'
+        pipeline.benchmarkReference == '@workspace/rnaseq:@workspace/default'
+        pipeline.describeBenchmark() == '@workspace/rnaseq'
+    }
+
+    def 'getPipeline should leave the benchmark empty when the response has none'() {
+        given:
+        def client = new CapturingClient()
+        client.output = output
+
+        when:
+        def pipeline = client.getPipeline(TEST_CONFIG, 'p-1')
+
+        then:
+        pipeline.benchmarkName == null
+        pipeline.benchmarkReference == null
+        pipeline.describeBenchmark() == 'none'
+
+        where:
+        output << ['{"pipelineId":"p-1","name":"x","status":"COMPLETED"}',
+                   '{"pipelineId":"p-1","name":"x","status":"COMPLETED","benchmark":null}',
+                   '{"pipelineId":"p-1","name":"x","status":"COMPLETED","benchmark":"rnaseq"}']
+    }
+
+    def 'describeBenchmark should name the benchmark of the reference without its preset, else the name'() {
+        expect:
+        new FovusPipeline('x', 'p-1', null, name, reference).describeBenchmark() == expected
+
+        where:
+        name     | reference                            | expected
+        'rnaseq' | '@workspace/rna:@workspace/default'  | '@workspace/rna'
+        'rnaseq' | '@workspace/rna'                     | '@workspace/rna'
+        'rnaseq' | null                                 | 'rnaseq'
+        null     | null                                 | 'none'
+    }
+
+    def 'updatePipelineBenchmark should send only the pipeline ID and the benchmark'() {
+        given:
+        def client = new CapturingClient()
+
+        when:
+        client.updatePipelineBenchmark(TEST_CONFIG, 'p-123', 'acme/rnaseq')
+
+        then:
+        client.captured == ['fovus', '--silence', 'pipeline', 'update', '--pipeline-id', 'p-123',
+                            '--benchmark', 'acme/rnaseq']
+    }
+
+    def 'updatePipelineBenchmark should throw the redacted CLI error on a non-zero exit'() {
+        given:
+        def client = new CapturingClient() {
+            @Override
+            protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
+                return new CliExecutionResult(exitCode: 1, output: '', error: 'no such benchmark pat-secret-value')
+            }
+        }
+
+        when:
+        client.updatePipelineBenchmark(AUTH_CONFIG, 'p-123', 'acme/rnaseq')
+
+        then:
+        def e = thrown(RuntimeException)
+        e.message.contains('no such benchmark')
+        !e.message.contains('pat-secret-value')
     }
 
     def 'preConfigResources should send the Nextflow config content'() {

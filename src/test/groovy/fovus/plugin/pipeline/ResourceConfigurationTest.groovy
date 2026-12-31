@@ -43,4 +43,14 @@ class ResourceConfigurationTest extends Specification {
         expect:
         !new ResourceConfiguration(benchmarkingProfileName: nestedClosure).hasOnlyResolvedValues()
     }
+
+    def 'configurations that differ only in process name are not equal'() {
+        expect:
+        new ResourceConfiguration(processName: 'a', maxvCpu: 2) != new ResourceConfiguration(processName: 'b', maxvCpu: 2)
+    }
+
+    def 'hasOnlyResolvedValues is true for a configuration that carries only a process name'() {
+        expect:
+        new ResourceConfiguration(processName: 'a').hasOnlyResolvedValues()
+    }
 }

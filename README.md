@@ -9,8 +9,76 @@ fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
     pipelineName = 'my-pipeline'                // required for local runs, optional on Fovus-hosted ones
     projectName  = 'my-project'                 // optional
+    benchmark    = 'acme/rnaseq'  // the pipeline benchmark, needed unless every process names its own
+    preset       = 'fast'  // optional, a preset of that benchmark
 }
 ```
+
+Every process needs a benchmark: set `fovus.benchmark` for the whole pipeline, or `ext.benchmark` on
+each process. When a process has neither, the run stops before its first job and names the processes.
+`Default` counts as no benchmark. A pipeline that already has a benchmark on Fovus, such as a
+Fovus-hosted one, needs neither.
+
+`benchmark` is a pipeline benchmark reference: a name, an alias, or `default/nextflow`. The plugin
+sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin needs the `fovus` CLI
+2.0.78 or later, and it stops the run with the upgrade command `pip install --upgrade fovus` on an
+older one.
+
+A rerun that reuses a pipeline already on Fovus, with a `benchmark` that differs from the pipeline's
+current benchmark, updates the pipeline's benchmark before its first job starts. Removing `benchmark`
+from the config puts a reused pipeline back on `default/nextflow`. The rerun keeps its work folder and
+its `-resume` cache: tasks already cached keep their old results, and only the tasks that run again use
+the new benchmark. If the update fails, the
+run stops before any job is sent. To go on, either set `fovus.pipelineName` to a new name, which
+creates a new pipeline, or set `fovus.benchmark` to the old benchmark, or remove `fovus.benchmark` if
+the pipeline had none. Two runs that use the same pipeline name at the same time share that pipeline,
+so one of them can switch the benchmark the other is using.
+
+Fovus picks each process's benchmark in this order: the process's `ext.benchmark`, then the process
+map entry for the process's name, then the baseline. `ext.benchmark` used to be called
+`ext.benchmarkingProfileName`, which still works; when both are set, `ext.benchmark` wins.
+
+### Presets
+
+A preset is a named set of settings of one benchmark. Give it in its own option, or after a colon:
+
+```groovy
+fovus {
+    benchmark = 'acme/rnaseq'
+    preset    = 'fast'                   // the same as benchmark = 'acme/rnaseq:fast'
+}
+
+process {
+    withName: 'STAR_ALIGN' {
+        ext.benchmark = 'acme/star'
+        ext.preset    = '@personal/fast' // the same as ext.benchmark = 'acme/star:@personal/fast'
+        ext.maxvCpu   = 16               // ext values win over the preset
+    }
+}
+```
+
+Without a scope marker (`@fovus/`, `@workspace/` or `@personal/`), Fovus finds the preset by its name.
+A preset needs a benchmark next to it, and the run stops when it has none, when two presets are given
+or when a process names a preset that does not exist.
+
+- **`ext.preset`** sets the job settings of the process, such as its vCPUs, memory, walltime, container
+  and storage connectors. Any other `ext` value wins over the preset. With `ext.jobConfigFile`, the file
+  also wins over the preset; the preset of a pipeline's own process benchmark, such as
+  `acme/rnaseq/star`, does not work together with a job config file.
+- **`fovus.preset`** is sent when the plugin creates the pipeline, not on Fovus-hosted runs. For a local
+  run, Fovus records the preset on the pipeline but does not apply the process settings in it. To use
+  them, download the preset with `fovus benchmark preset download` and pass its config file to
+  `nextflow run` with `-c`, or set `ext.preset` on the processes.
+- Fovus cannot change the preset of an existing pipeline. A rerun that asks for another one logs a
+  warning and goes on with the preset the pipeline has. To use the new preset, set `fovus.pipelineName`
+  to a new name.
+
+When the default config of a benchmark has no time-to-cost priority ratio, the plugin uses `0.5/0.5`,
+the default of Fovus.
+
+A top-level `process { ext.benchmark = ... }` applies to every process. It bypasses the pipeline
+benchmark for all of them, so neither the process map nor the baseline is used. The plugin logs a
+warning when `fovus.benchmark` is set and every process names the same benchmark, unless that benchmark is Default, Default CPU or Default GPU.
 
 ## Automated authentication (`fovus.auth`)
 
@@ -117,8 +185,8 @@ every other Fovus job attribute.
 
 Once, before the first job starts, the plugin sends resource configurations to
 `fovus pipeline pre-config-resources`, so Fovus can provision the pipeline's resources ahead of the
-first job. There is one configuration for each distinct `ext` among the processes that the workflow
-uses and that run on the `fovus` executor. Processes that are never called, or that run on another
+first job. There is one configuration for each process that the workflow uses and that runs on the
+`fovus` executor. Processes that are never called, or that run on another
 executor, are not sent. `storageConnectors` travels with those configurations, which is what lets
 an on-demand pcluster be created with the IAM roles its jobs will need.
 
@@ -127,12 +195,14 @@ apply, and closures that read `params` or `task.attempt` (which is 1) are resolv
 needs task inputs, such as `meta`, cannot be resolved up front. It is left out with a warning and
 is still applied when the job is submitted.
 
-A configuration is only sent when its `ext` block also declares a `benchmarkingProfileName` that
-resolves to text. A process that declares `storageConnectors` without one still gets the connectors
-on its job, but it contributes nothing to the pre-configuration step. Per-process connectors
-override the pipeline-wide ones in the payload, and a process that declares none inherits the
+Every Fovus process is sent with its process name, with or without a benchmark. Per-process
+connectors override the pipeline-wide ones in the payload, and a process that declares none inherits the
 pipeline-wide list; setting `ext.storageConnectors = []` on a process clears the pipeline-wide list
 for it, in the payload as well as on the job.
+
+When a process names a preset, the preset's settings are sent too, such as its time-to-cost ratio, vCPUs,
+memory and storage, so Fovus prepares the instance type the job will ask for. `ext` values win over the
+preset, and the `disk` directive wins over its storage. A value left out above falls back to the preset's.
 
 The payload follows the same precedence as the job, so connectors named in a process's
 `ext.jobConfigFile` are read from that file and sent too. Connectors that come from a benchmarking
