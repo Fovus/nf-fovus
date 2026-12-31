@@ -53,6 +53,16 @@ class FovusConfig implements ConfigScope {
 
     @ConfigOption
     @Description("""
+        (Optional) When `true`, a pipeline newly created by this run is shared with workspace administrators,
+        who get READ access to the pipeline, its jobs and files.
+
+        Ignored when the run reuses an existing pipeline (resume via the local cache, or Fovus-hosted runs).
+        Requires Fovus CLI 2.0.71 or later. Defaults to `false`.
+    """)
+    final public boolean shareWithAdministrators
+
+    @ConfigOption
+    @Description("""
         (Optional) The pipeline benchmark reference (a name, an alias or `default/nextflow`) sent when the plugin
         creates the pipeline, and applied by updating the pipeline when a rerun reuses it with a different benchmark.
         It is not sent on Fovus-hosted runs. Without it, each process needs its own `ext.benchmark`.
@@ -87,6 +97,13 @@ class FovusConfig implements ConfigScope {
         final reference = BenchmarkReference.of(config.benchmark, config.preset, 'fovus')
         this.benchmark = reference.benchmark
         this.preset = reference.preset
+
+        final shareWithAdministrators = config.shareWithAdministrators
+        if (shareWithAdministrators != null && !(shareWithAdministrators instanceof Boolean)) {
+            throw new IllegalArgumentException(
+                    "[FOVUS] fovus.shareWithAdministrators must be true or false, got: ${shareWithAdministrators}")
+        }
+        this.shareWithAdministrators = shareWithAdministrators as Boolean ?: false
         this.auth = auth ?: new FovusAuthConfig()
     }
 
@@ -104,6 +121,8 @@ class FovusConfig implements ConfigScope {
     String getCliPath() {cliPath}
 
     String getPipelineName() { pipelineName }
+
+    boolean getShareWithAdministrators() { shareWithAdministrators }
 
     String getBenchmark() { benchmark }
 

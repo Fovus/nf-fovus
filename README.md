@@ -9,10 +9,17 @@ fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
     pipelineName = 'my-pipeline'                // required for local runs, optional on Fovus-hosted ones
     projectName  = 'my-project'                 // optional
+    shareWithAdministrators = true              // optional, defaults to false
     benchmark    = 'acme/rnaseq'  // the pipeline benchmark, needed unless every process names its own
     preset       = 'fast'  // optional, a preset of that benchmark
 }
 ```
+
+`shareWithAdministrators = true` shares a pipeline newly created by this run with workspace
+administrators (workspace Owners and cost-center Admins), who get read access to the pipeline, its
+jobs and files. It only applies when the run creates a new pipeline: it is ignored when the run
+reuses an existing one (resume via the local cache, or a Fovus-hosted run). Requires Fovus CLI
+2.0.71 or later.
 
 Every process needs a benchmark: set `fovus.benchmark` for the whole pipeline, or `ext.benchmark` on
 each process. When a process has neither, the run stops before its first job and names the processes.

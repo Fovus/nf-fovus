@@ -62,6 +62,9 @@ class FovusPipelineClient {
         if (config.getPreset()) {
             command << '--preset' << config.getPreset()
         }
+        if (config.getShareWithAdministrators()) {
+            command << '--share-with-administrators'
+        }
         appendRunMetadata(command, runCommand, config)
 
         def result = runCli(command, config.cliEnv())
