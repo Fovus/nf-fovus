@@ -37,7 +37,8 @@ class FovusConfig implements ConfigScope {
 
     @ConfigOption
     @Description("""
-        (Required) A name (e.g., `my-pipeline`) representing this Nextflow workflow on Fovus. 
+        A name (e.g., `my-pipeline`) representing this Nextflow workflow on Fovus.
+        Required for local runs. Optional on Fovus-hosted runs, where the pipeline already exists.
         
         If an existing pipeline name is found in the local cache, the same pipeline will be used.
         Otherwise, a new pipeline will be created.
@@ -80,17 +81,24 @@ class FovusConfig implements ConfigScope {
 
     FovusConfig(Map config, FovusAuthConfig auth) {
         this.cliPath = config.cliPath ?: "fovus"
-        this.pipelineName = config.pipelineName
-
-        if (pipelineName == null || pipelineName.isEmpty()) {
-            throw new IllegalArgumentException("[FOVUS] Pipeline name is required.")
-        }
-
+        this.pipelineName = resolvePipelineName(config.pipelineName as String, FovusEnvironment.isHostedMode(),
+                                                FovusEnvironment.getPipelineId())
         this.projectName = config.projectName ?: null
         final reference = BenchmarkReference.of(config.benchmark, config.preset, 'fovus')
         this.benchmark = reference.benchmark
         this.preset = reference.preset
         this.auth = auth ?: new FovusAuthConfig()
+    }
+
+    /** A hosted run's pipeline already exists, so its ID stands in for a name the config leaves out. */
+    static String resolvePipelineName(String configuredName, boolean isHostedMode, String hostedPipelineId) {
+        final pipelineName = configuredName ?: (isHostedMode ? hostedPipelineId : null)
+
+        if (!pipelineName) {
+            throw new IllegalArgumentException("[FOVUS] Pipeline name is required.")
+        }
+
+        return pipelineName
     }
 
     String getCliPath() {cliPath}
@@ -124,8 +132,8 @@ class FovusConfig implements ConfigScope {
      * workflow-host scoping applied (see {@link FovusAuthConfig#resolve}).
      */
     static FovusConfig fromSession(Session session) {
-        final fovusConfigMap = session.config.navigate('fovus') as Map
-        final authConfig = FovusAuthConfig.resolve(fovusConfigMap?.get('auth') as Map, session?.getConfigFiles(),
+        final fovusConfigMap = session.config.navigate('fovus') as Map ?: [:]
+        final authConfig = FovusAuthConfig.resolve(fovusConfigMap.get('auth') as Map, session?.getConfigFiles(),
                                                     FovusEnvironment.isHostedMode(), session?.profile)
         return new FovusConfig(fovusConfigMap, authConfig)
     }

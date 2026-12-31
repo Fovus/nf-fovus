@@ -43,6 +43,31 @@ class FovusConfigTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
+    def 'a pipeline name should be #description'() {
+        expect:
+        FovusConfig.resolvePipelineName(name, isHostedMode, 'p-1') == expected
+
+        where:
+        description                                     | name          | isHostedMode | expected
+        'the configured one on a local run'             | 'my-pipeline' | false        | 'my-pipeline'
+        'the configured one on a hosted run'            | 'my-pipeline' | true         | 'my-pipeline'
+        'the pipeline ID on a hosted run without one'   | null          | true         | 'p-1'
+        'the pipeline ID on a hosted run with it empty' | ''            | true         | 'p-1'
+    }
+
+    def 'a pipeline name should be required on #description'() {
+        when:
+        FovusConfig.resolvePipelineName(null, isHostedMode, pipelineId)
+
+        then:
+        thrown(IllegalArgumentException)
+
+        where:
+        description                          | isHostedMode | pipelineId
+        'a local run'                        | false        | 'p-1'
+        'a hosted run without a pipeline ID' | true        | null
+    }
+
     def 'benchmark #benchmark with preset #preset should be read as #expectedBenchmark and #expectedPreset'() {
         when:
         def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: benchmark, preset: preset])
