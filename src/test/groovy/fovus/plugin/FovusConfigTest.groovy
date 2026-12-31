@@ -43,25 +43,6 @@ class FovusConfigTest extends Specification {
         thrown(IllegalArgumentException)
     }
 
-    def 'shareWithAdministrators should default to false when unset'() {
-        expect:
-        !new FovusConfig([pipelineName: 'test-pipeline']).shareWithAdministrators
-    }
-
-    def 'shareWithAdministrators should be true when set to true'() {
-        expect:
-        new FovusConfig([pipelineName: 'test-pipeline', shareWithAdministrators: true]).shareWithAdministrators
-    }
-
-    def 'shareWithAdministrators should reject a non-boolean value'() {
-        when:
-        new FovusConfig([pipelineName: 'test-pipeline', shareWithAdministrators: 'yes'])
-
-        then:
-        def e = thrown(IllegalArgumentException)
-        e.message.contains('fovus.shareWithAdministrators')
-    }
-
     def 'benchmark #benchmark with preset #preset should be read as #expectedBenchmark and #expectedPreset'() {
         when:
         def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: benchmark, preset: preset])
@@ -106,5 +87,24 @@ class FovusConfigTest extends Specification {
         [benchmark: '  acme/rnaseq  '] | 'acme/rnaseq'
         [benchmark: '  ']              | null
         [:]                            | null
+    }
+
+    def 'shareWithAdministrators should default to false when unset'() {
+        expect:
+        !new FovusConfig([pipelineName: 'test-pipeline']).shareWithAdministrators
+    }
+
+    def 'shareWithAdministrators should be true when set to true'() {
+        expect:
+        new FovusConfig([pipelineName: 'test-pipeline', shareWithAdministrators: true]).shareWithAdministrators
+    }
+
+    def 'shareWithAdministrators should reject a non-boolean value'() {
+        when:
+        new FovusConfig([pipelineName: 'test-pipeline', shareWithAdministrators: 'yes'])
+
+        then:
+        def e = thrown(IllegalArgumentException)
+        e.message.contains('fovus.shareWithAdministrators')
     }
 }
