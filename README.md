@@ -9,8 +9,76 @@ fovus {
     cliPath      = '/opt/miniconda3/bin/fovus'  // optional, defaults to 'fovus'
     pipelineName = 'my-pipeline'                // required
     projectName  = 'my-project'                 // optional
+    benchmark    = 'acme/rnaseq'  // the pipeline benchmark, needed unless every process names its own
+    preset       = 'fast'  // optional, a preset of that benchmark
 }
 ```
+
+Every process needs a benchmark: set `fovus.benchmark` for the whole pipeline, or `ext.benchmark` on
+each process. When a process has neither, the run stops before its first job and names the processes.
+`Default` counts as no benchmark. A pipeline that already has a benchmark on Fovus, such as a
+Fovus-hosted one, needs neither.
+
+`benchmark` is a pipeline benchmark reference: a name, an alias, or `default/nextflow`. The plugin
+sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin needs the `fovus` CLI
+2.0.78 or later, and it stops the run with the upgrade command `pip install --upgrade fovus` on an
+older one.
+
+A rerun that reuses a pipeline already on Fovus, with a `benchmark` that differs from the pipeline's
+current benchmark, updates the pipeline's benchmark before its first job starts. Removing `benchmark`
+from the config puts a reused pipeline back on `default/nextflow`. The rerun keeps its work folder and
+its `-resume` cache: tasks already cached keep their old results, and only the tasks that run again use
+the new benchmark. If the update fails, the
+run stops before any job is sent. To go on, either set `fovus.pipelineName` to a new name, which
+creates a new pipeline, or set `fovus.benchmark` to the old benchmark, or remove `fovus.benchmark` if
+the pipeline had none. Two runs that use the same pipeline name at the same time share that pipeline,
+so one of them can switch the benchmark the other is using.
+
+Fovus picks each process's benchmark in this order: the process's `ext.benchmark`, then the process
+map entry for the process's name, then the baseline. `ext.benchmark` used to be called
+`ext.benchmarkingProfileName`, which still works; when both are set, `ext.benchmark` wins.
+
+### Presets
+
+A preset is a named set of settings of one benchmark. Give it in its own option, or after a colon:
+
+```groovy
+fovus {
+    benchmark = 'acme/rnaseq'
+    preset    = 'fast'                   // the same as benchmark = 'acme/rnaseq:fast'
+}
+
+process {
+    withName: 'STAR_ALIGN' {
+        ext.benchmark = 'acme/star'
+        ext.preset    = '@personal/fast' // the same as ext.benchmark = 'acme/star:@personal/fast'
+        ext.maxvCpu   = 16               // ext values win over the preset
+    }
+}
+```
+
+Without a scope marker (`@fovus/`, `@workspace/` or `@personal/`), Fovus finds the preset by its name.
+A preset needs a benchmark next to it, and the run stops when it has none, when two presets are given
+or when a process names a preset that does not exist.
+
+- **`ext.preset`** sets the job settings of the process, such as its vCPUs, memory, walltime, container
+  and storage connectors. Any other `ext` value wins over the preset. With `ext.jobConfigFile`, the file
+  also wins over the preset; the preset of a pipeline's own process benchmark, such as
+  `acme/rnaseq/star`, does not work together with a job config file.
+- **`fovus.preset`** is sent when the plugin creates the pipeline, not on Fovus-hosted runs. For a local
+  run, Fovus records the preset on the pipeline but does not apply the process settings in it. To use
+  them, download the preset with `fovus benchmark preset download` and pass its config file to
+  `nextflow run` with `-c`, or set `ext.preset` on the processes.
+- Fovus cannot change the preset of an existing pipeline. A rerun that asks for another one logs a
+  warning and goes on with the preset the pipeline has. To use the new preset, set `fovus.pipelineName`
+  to a new name.
+
+When the default config of a benchmark has no time-to-cost priority ratio, the plugin uses `0.5/0.5`,
+the default of Fovus.
+
+A top-level `process { ext.benchmark = ... }` applies to every process. It bypasses the pipeline
+benchmark for all of them, so neither the process map nor the baseline is used. The plugin logs a
+warning when `fovus.benchmark` is set and every process names the same benchmark, unless that benchmark is Default, Default CPU or Default GPU.
 
 ## Automated authentication (`fovus.auth`)
 
@@ -117,8 +185,8 @@ every other Fovus job attribute.
 
 Once, before the first job starts, the plugin sends resource configurations to
 `fovus pipeline pre-config-resources`, so Fovus can provision the pipeline's resources ahead of the
-first job. There is one configuration for each distinct `ext` among the processes that the workflow
-uses and that run on the `fovus` executor. Processes that are never called, or that run on another
+first job. There is one configuration for each process that the workflow uses and that runs on the
+`fovus` executor. Processes that are never called, or that run on another
 executor, are not sent. `storageConnectors` travels with those configurations, which is what lets
 an on-demand pcluster be created with the IAM roles its jobs will need. Nothing is sent for a
 `-preview` run, because it submits no jobs.
@@ -128,12 +196,14 @@ apply, and closures that read `params` or `task.attempt` (which is 1) are resolv
 needs task inputs, such as `meta`, cannot be resolved up front. It is left out with a warning and
 is still applied when the job is submitted.
 
-A configuration is only sent when its `ext` block also declares a `benchmarkingProfileName` that
-resolves to text. A process that declares `storageConnectors` without one still gets the connectors
-on its job, but it contributes nothing to the pre-configuration step. Per-process connectors
-override the pipeline-wide ones in the payload, and a process that declares none inherits the
+Every Fovus process is sent with its process name, with or without a benchmark. Per-process
+connectors override the pipeline-wide ones in the payload, and a process that declares none inherits the
 pipeline-wide list; setting `ext.storageConnectors = []` on a process clears the pipeline-wide list
 for it, in the payload as well as on the job.
+
+When a process names a preset, the preset's settings are sent too, such as its time-to-cost ratio, vCPUs,
+memory and storage, so Fovus prepares the instance type the job will ask for. `ext` values win over the
+preset, and the `disk` directive wins over its storage. A value left out above falls back to the preset's.
 
 The payload follows the same precedence as the job, so connectors named in a process's
 `ext.jobConfigFile` are read from that file and sent too. Connectors that come from a benchmarking
@@ -191,8 +261,8 @@ fovus {
 or on the command line: `nextflow run main.nf -w fovus:///fovus-storage/pipelines`.
 
 In direct mode the plugin reads and writes the pipeline's work directory with the AWS S3 SDK, using
-short-lived credentials it gets from the Fovus CLI. Nothing is mounted except for Library inputs, and
-compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount mode.
+short-lived credentials it gets from the Fovus CLI. Nothing is mounted, and compute nodes see the same
+files at `/fovus-storage/pipelines/...` as in mount mode.
 
 - It needs a Fovus CLI that provides storage credentials. If yours is too old, the run stops and asks
   you to run `pip install --upgrade fovus`.
@@ -201,11 +271,8 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
 - Local and remote (`http`, `s3://`) inputs are uploaded into the pipeline's work directory. Inputs
   already in Fovus storage are read in place, not copied: `fovus:///fovus-storage/files/...` (your files)
   and `fovus:///fovus-storage/jobs/<jobId>/...` (the outputs of your jobs). Globs work on them.
-- Library inputs, `fovus:///fovus-storage/library/...`, are also read in place, but through the mount: they
-  need `fovus storage mount` on the machine running Nextflow, at the default `/fovus-storage` (run it
-  with no `--mount-storage-path`), the one exception to running without mounting. Without it, a run
-  that names a Library input stops and says so. `library/` is read-only like `jobs/`: nothing can be written to it, though a Library
-  file can be copied or published into `files/`.
+- Fovus Library inputs, `fovus:///fovus-storage/library/...`, are read on the compute node, never on your
+  machine: see [Fovus Library inputs](#fovus-library-inputs).
 - `publishDir` can target a local folder or Fovus storage `files/`, for example
   `publishDir 'fovus:///fovus-storage/files/results'`. `jobs/` is read-only: publishing there fails with
   "Fovus storage jobs/ is read-only".
@@ -219,8 +286,8 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
     with a warning, because the direct-mode credentials cannot delete.
   - Each of these warnings is logged once per storage area (`files/`, `pipelines/`), and further ones at
     debug level.
-- `fovus://` paths work only in direct mode. In a run with a mount they fail with this message, and you
-  use the mounted path instead:
+- `fovus://` paths work only in direct mode, except Fovus Library paths, which work in both modes. In a
+  run with a mount the others fail with this message, and you use the mounted path instead:
 
   ```
   Fovus storage paths (fovus://) can only be used in direct mode (workDir = 'fovus:///fovus-storage/pipelines'), after the Fovus executor has started. With a Fovus storage mount, use the mounted path instead.
@@ -245,6 +312,40 @@ compute nodes see the same files at `/fovus-storage/pipelines/...` as in mount m
   signs), which would end up in `.nextflow.log`. Nextflow's default log levels do not enable it.
 - Your own AWS credentials are neither used nor changed: `s3://` inputs from your buckets keep using them.
   Your AWS configuration, such as a custom endpoint URL, does not apply to Fovus storage either.
+
+## Fovus Library inputs
+
+The Fovus Library, `/fovus-storage/library/`, is mounted on every Fovus compute node and on the Fovus
+pipeline host. It is not mounted on your own machine, in mount mode or direct mode, and the plugin never
+reads a Library file there: tasks read it at `/fovus-storage/library/...` on the compute node, without a
+copy.
+
+Write Library inputs as `fovus://` paths, in either mode:
+
+```groovy
+reference = file('fovus:///fovus-storage/library/genomes/hg38/hg38.fa', checkIfExists: true)
+```
+
+- The plugin checks that a Library path exists, and gets its size and date, with `fovus storage list`, so
+  `checkIfExists`, globs and `-resume` work. This needs a Fovus CLI that lists the Library; upgrade it with
+  `pip install --upgrade fovus`.
+- A workflow step that reads a Library file's content on your machine, such as `.text`, `splitCsv`, or a
+  copy to a local folder, fails with this message:
+
+  ```
+  Fovus Library files can only be read inside Fovus. Tasks read them at /fovus-storage/library/.
+  ```
+
+  Read the file in a task instead. Workflow code cannot copy a Library file into `files/` either (this
+  fails with the same message): copy it in a task, or with `fovus storage copy`.
+- The Library is read-only: writing to it fails with "The Fovus Library is read-only."
+- In mount mode, a plain path such as `/fovus-storage/library/genomes/hg38/hg38.fa`, or the same path under
+  your mount folder, still reaches tasks as `/fovus-storage/library/...`. But Nextflow checks plain paths
+  on your machine, where the Library does not exist, and the plugin cannot change that: `checkIfExists`
+  fails with `No such file or directory: /fovus-storage/library/...`, a glob matches nothing, and
+  `-resume` cannot tell when the file changes. Use the `fovus://` form.
+- Pipelines that run on the Fovus pipeline host are not affected: the Library is mounted there, and both
+  forms work as before.
 
 ## Building
 

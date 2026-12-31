@@ -2,12 +2,15 @@ package fovus.plugin.job
 
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import fovus.plugin.FovusUtil
+import fovus.plugin.util.BenchmarkReference
 import groovy.json.JsonGenerator
 import groovy.json.JsonOutput
 import groovy.transform.Canonical
 import groovy.transform.CompileStatic
 import groovy.transform.MapConstructor
+import groovy.transform.PackageScope
 import groovy.util.logging.Slf4j
+import nextflow.processor.TaskConfig
 import nextflow.processor.TaskRun
 
 import java.nio.file.Files
@@ -20,7 +23,8 @@ import java.util.regex.Pattern
  * Precedences of configuration (highest to lowest):
  *   <li><b>Process-level overrides</b> in {@code ext}: explicit settings on the Nextflow process.</li>
  *   <li><b>JSON job config file</b>: provide default configuration values for a single process. Usage: Specify the path to the JSON job config file via {@code ext.jobConfigFile}.</li>
- *   <li><b>Benchmark's defaults</b>: When the JSON was not specified for a process, the configuration will be loaded from the benchmarking profile name.</li>
+ *   <li><b>Preset</b>: When the JSON was not specified for a process and {@code ext.preset} names a preset of its benchmark, the settings of that preset.</li>
+ *   <li><b>Benchmark's defaults</b>: When the JSON was not specified for a process, the configuration is the default Fovus returns for the pipeline process, using the explicit benchmark name when there is one.</li>
  */
 @Slf4j
 @CompileStatic
@@ -47,6 +51,9 @@ class FovusJobConfig {
 
     /** A storage connector name: letters, digits and hyphens only. */
     private static final Pattern STORAGE_CONNECTOR_NAME = Pattern.compile('^[a-zA-Z0-9-]+$')
+
+    /** Fovus reads this benchmark name as no name at all. */
+    private static final String UNNAMED_BENCHMARK = 'Default'
 
     private final TaskRun task
 
@@ -88,23 +95,35 @@ class FovusJobConfig {
 
     FovusJobConfig(){}
 
-    FovusJobConfig(FovusJobClient jobClient, TaskRun task) {
+    FovusJobConfig(FovusJobClient jobClient, TaskRun task, String pipelineId, String processName) {
         def extension = task.config.get('ext') as Map<String, Object>
         def jobConfigFilePath = (extension?.jobConfigFile != null)
                 ? extension.jobConfigFile
                 : task.config.get('jobConfigFile')
 
-        def benchmarkingProfileName = (extension?.benchmarkingProfileName != null)
-                ? extension.benchmarkingProfileName
-                : task.config.get('benchmarkingProfileName')
+        def explicitName = explicitBenchmarkName(extension, task.config)
+        final reference = benchmarkReference(extension, task.config, processName)
         def fovusJobConfig
+        String jobBenchmarkName = explicitName as String
+        String presetReference = null
 
         if (jobConfigFilePath) {
             fovusJobConfig = FovusJobConfigBuilder.fromJsonFile(jobConfigFilePath as String)
+            // With a job config file, `job create` itself reads the preset and puts the file on top of it.
+            jobBenchmarkName = reference.toString()
+        } else if (reference.preset) {
+            final presetConfig = jobClient.getPresetJobConfig(reference.benchmark, reference.preset)
+            fovusJobConfig = FovusJobConfigBuilder.fromJsonString(presetConfig)
+            jobBenchmarkName = reference.benchmark
+            presetReference = reference.qualifiedWith(FovusJobConfigBuilder.scopedPresetOf(presetConfig))
         } else {
-            def defaultConfigFromBenchmarkName = jobClient.getDefaultJobConfig((benchmarkingProfileName ?: "Default") as String)
+            def defaultConfigFromBenchmarkName = jobClient.getDefaultJobConfig(explicitName as String, pipelineId, processName)
 
-            if (!defaultConfigFromBenchmarkName || defaultConfigFromBenchmarkName == "{}") {
+            if (isUnnamed(explicitName) && isEmptyConfig(defaultConfigFromBenchmarkName)) {
+                throw new Error(missingBenchmarkMessage([processName]))
+            }
+
+            if (!defaultConfigFromBenchmarkName || isEmptyConfig(defaultConfigFromBenchmarkName)) {
                 throw new Error("[Fovus] No default job config found")
             }
             fovusJobConfig = FovusJobConfigBuilder.fromJsonString(defaultConfigFromBenchmarkName)
@@ -112,7 +131,7 @@ class FovusJobConfig {
 
         this.task = task
         this.environment = createEnvironment(fovusJobConfig)
-        def jobConstraints = createJobConstraints(fovusJobConfig)
+        def jobConstraints = createJobConstraints(fovusJobConfig, jobBenchmarkName, presetReference)
         def taskConstraints = createTaskConstraints(fovusJobConfig)
         this.objective = createObjective(fovusJobConfig)
         this.constraints = new Constraints(jobConstraints: jobConstraints, taskConstraints: taskConstraints)
@@ -122,6 +141,53 @@ class FovusJobConfig {
         this.storageConnectors = createStorageConnectors(fovusJobConfig)
         this.jobName = normalizeJobName(task.name)
 
+    }
+
+    @PackageScope
+    static Object explicitBenchmarkName(Map<String, Object> extension, TaskConfig config) {
+        if (!isBlank(extension?.benchmark)) return extension.benchmark
+        if (!isBlank(extension?.benchmarkingProfileName)) return extension.benchmarkingProfileName
+        return config.get('benchmarkingProfileName')
+    }
+
+    /**
+     * The benchmark a process names, in its settings or else in its job config file, and the preset it asks for.
+     *
+     * @throws IllegalArgumentException for a preset that cannot be used, naming the process
+     */
+    static BenchmarkReference benchmarkReference(Map<String, Object> extension, TaskConfig config, String processName) {
+        final jobConfigFile = extension?.jobConfigFile ?: config.get('jobConfigFile')
+        final explicitName = explicitBenchmarkName(extension, config)
+        final name = explicitName == null && jobConfigFile
+                ? FovusJobConfigBuilder.benchmarkOfJobConfigFile(jobConfigFile as String)
+                : explicitName
+        final preset = extension?.preset
+        return BenchmarkReference.of(!isBlank(preset) && isUnnamed(name) ? null : name, preset, 'ext', " (process ${processName})")
+    }
+
+    /** Whether the process itself names the benchmark of its jobs, in its settings or in its job config file. */
+    static boolean namesBenchmark(Map<String, Object> extension, TaskConfig config) {
+        if (!isUnnamed(explicitBenchmarkName(extension, config))) return true
+        final jobConfigFile = extension?.jobConfigFile ?: config.get('jobConfigFile')
+        return jobConfigFile && !isUnnamed(FovusJobConfigBuilder.benchmarkOfJobConfigFile(jobConfigFile as String))
+    }
+
+    static String missingBenchmarkMessage(Collection<String> processNames) {
+        return "[FOVUS] No benchmark is set for ${processNames.join(', ')}. Set `fovus.benchmark` for the whole pipeline, " +
+               "for example `fovus.benchmark = 'default/nextflow'`, or `ext.benchmark` for each of these processes."
+    }
+
+    /** Fovus answers with an empty config when neither the process nor its pipeline has a benchmark. */
+    static boolean isEmptyConfig(String defaultConfig) {
+        return defaultConfig?.trim() == '{}'
+    }
+
+    private static boolean isUnnamed(Object benchmarkName) {
+        return isBlank(benchmarkName) || benchmarkName.toString().trim() == UNNAMED_BENCHMARK
+    }
+
+    private static boolean isBlank(Object benchmarkName) {
+        return benchmarkName == null || (benchmarkName instanceof CharSequence && benchmarkName.toString().isBlank())
     }
 
     private Environment createEnvironment(FovusJobConfig fovusJobConfig) {
@@ -177,7 +243,7 @@ class FovusJobConfig {
 
     }
 
-    private JobConstraints createJobConstraints(FovusJobConfig fovusJobConfig) {
+    private JobConstraints createJobConstraints(FovusJobConfig fovusJobConfig, String benchmarkName, String presetReference) {
         def extension = task.config.get('ext') as Map<String, Object>;
         def defaultJobConstraints = fovusJobConfig.getConstraints().jobConstraints;
         def cpuArchitectures = defaultJobConstraints.supportedCpuArchitectures;
@@ -193,9 +259,8 @@ class FovusJobConfig {
         }
 
         return new JobConstraints(
-                benchmarkingProfileName: (extension?.benchmarkingProfileName != null)
-                        ? extension.benchmarkingProfileName
-                        : defaultJobConstraints.benchmarkingProfileName,
+                benchmarkingProfileName: benchmarkName,
+                qualifiedReference: presetReference,
                 computingDevice: (extension?.computingDevice != null)
                         ? extension.computingDevice
                         : defaultJobConstraints.computingDevice,
@@ -250,10 +315,12 @@ class FovusJobConfig {
 
     private Objective createObjective(FovusJobConfig fovusJobConfig) {
         def extension = task.config.get('ext') as Map<String, Object>
+        // The default config of a pipeline's process benchmark can come without an objective
+        def defaultObjective = fovusJobConfig.objective ?: new Objective()
         return new Objective(
                 timeToCostPriorityRatio: (extension?.timeToCostPriorityRatio != null)
                         ? extension.timeToCostPriorityRatio
-                        : fovusJobConfig.objective.timeToCostPriorityRatio
+                        : defaultObjective.timeToCostPriorityRatio
         )
     }
 
@@ -549,7 +616,9 @@ class Constraints {
 @MapConstructor
 class JobConstraints {
     String computingDevice = "cpu"
-    String benchmarkingProfileName = "Default CPU"
+    String benchmarkingProfileName
+    /** The preset the job started from, which Fovus records on the job; null when none was asked for. */
+    String qualifiedReference
     List<String> supportedCpuArchitectures = ["x86-64", "arm-64"]
     boolean isHybridStrategyAllowed = false
     boolean isMultiRegionScalingAllowed = false

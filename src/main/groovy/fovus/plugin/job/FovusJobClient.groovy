@@ -2,6 +2,7 @@ package fovus.plugin.job
 
 import groovy.transform.CompileStatic
 import groovy.util.logging.Slf4j
+import fovus.plugin.CliExecutionResult
 import fovus.plugin.FovusConfig
 import fovus.plugin.FovusStatus
 import fovus.plugin.FovusUtil
@@ -17,6 +18,7 @@ class FovusJobClient {
     private FovusJobConfig jobConfig
     private static final Map<String, Map> jobConfigCache = new ConcurrentHashMap<>()
     private static final long TTL_MS = 10 * 60 * 1000
+    private static final String ANSI_COLOR = /\u001B\[[0-9;]*m/
 
     FovusJobClient(FovusConfig config, FovusJobConfig jobConfig) {
         this.config = config
@@ -31,12 +33,19 @@ class FovusJobClient {
         this.jobConfig = jobConfig
     }
 
-    String createJob(String jobConfigFilePath, String jobDirectory, String pipelineId, List<String> includeList, String jobName = null, isArrayJob = false) {
+    String createJob(String jobConfigFilePath, String jobDirectory, String pipelineId, List<String> includeList,
+                     String jobName = null, isArrayJob = false, String processName = null) {
         def command = [config.getCliPath(), '--silence', '--nextflow', 'job', 'create', jobConfigFilePath, jobDirectory]
 
         if(pipelineId){
             command << "--pipeline-id"
             command << pipelineId
+
+            // The CLI rejects --process without --pipeline-id
+            if (processName) {
+                command << "--process"
+                command << processName
+            }
         }
 
         if (jobName) {
@@ -54,7 +63,7 @@ class FovusJobClient {
             command << config.projectName
         }
 
-        def result = FovusUtil.executeCommand(command, config.cliEnv())
+        def result = runCli(command, config.cliEnv())
 
 
         if (result.exitCode != 0) {
@@ -158,29 +167,70 @@ class FovusJobClient {
         }
     }
 
-    String getDefaultJobConfig(String benchmarkingProfileName) {
+    protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
+        return FovusUtil.executeCommand(command, env)
+    }
+
+    /**
+     * The job settings of a preset. {@code get-default-config} ignores a preset, and {@code job create} does not find
+     * the preset of a process benchmark by name, so the plugin reads the settings itself.
+     *
+     * @throws RuntimeException with the message of the CLI when the preset cannot be read
+     */
+    String getPresetJobConfig(String benchmark, String preset) {
+        final cacheKey = ['preset', benchmark, preset].toString()
+        final cached = jobConfigCache.get(cacheKey)
+        if (cached != null && System.currentTimeMillis() - (long) cached.timestamp < TTL_MS) {
+            return (String) cached.output
+        }
+
+        final result = runCli([config.getCliPath(), '--silence', 'benchmark', 'preset', 'print',
+                               '--benchmark', benchmark, '--preset', preset], config.cliEnv())
+        if (result.exitCode != 0) {
+            final error = config.redactSecret(result.error ?: '').replaceAll(ANSI_COLOR, '').split('Error: ').last().trim()
+            throw new RuntimeException("[FOVUS] Cannot read the preset ${preset} of benchmark ${benchmark}: ${error}")
+        }
+        jobConfigCache.put(cacheKey, [output: result.output, timestamp: System.currentTimeMillis()])
+        return result.output
+    }
+
+    /**
+     * The default job config Fovus resolves for a benchmark name, or, with no name, for the process of a pipeline.
+     * The CLI rejects a process without a pipeline ID, so the process is sent only with one.
+     */
+    String getDefaultJobConfig(String benchmarkingProfileName, String pipelineId, String processName) {
         long currentTime = System.currentTimeMillis()
+        final cacheKey = [benchmarkingProfileName, pipelineId, processName].toString()
 
         // 1. Check if the result exists and is still valid (within TTL)
-        if (jobConfigCache.containsKey(benchmarkingProfileName)) {
+        if (jobConfigCache.containsKey(cacheKey)) {
             // Explicitly define the map to help the static type checker
-            Map entry = (Map) jobConfigCache.get(benchmarkingProfileName)
+            Map entry = (Map) jobConfigCache.get(cacheKey)
 
             // Cast timestamp to long specifically
             long entryTime = (long) entry.timestamp
 
             if ((currentTime - entryTime) < TTL_MS) {
-                log.trace "[FOVUS] Returning cached config for: ${benchmarkingProfileName}"
+                log.trace "[FOVUS] Returning cached config for: ${cacheKey}"
                 return (String) entry.output
             } else {
-                log.trace "[FOVUS] Cache expired for: ${benchmarkingProfileName}. Re-fetching..."
-                jobConfigCache.remove(benchmarkingProfileName)
+                log.trace "[FOVUS] Cache expired for: ${cacheKey}. Re-fetching..."
+                jobConfigCache.remove(cacheKey)
             }
         }
 
         // 2. Execute the actual command if no valid cache exists
-        def command = [config.getCliPath(), 'job', 'get-default-config', '--benchmarking-profile-name', "${benchmarkingProfileName}"]
-        def result = FovusUtil.executeCommand(command, config.cliEnv())
+        List<String> command = [config.getCliPath(), 'job', 'get-default-config']
+        if (benchmarkingProfileName) {
+            command << '--benchmarking-profile-name' << benchmarkingProfileName
+        }
+        if (pipelineId) {
+            command << '--pipeline-id' << pipelineId
+            if (processName) {
+                command << '--process' << processName
+            }
+        }
+        def result = runCli(command, config.cliEnv())
 
         log.trace "[FOVUS] getDefaultJobConfig with exit code: ${result.exitCode}"
         if (result.exitCode != 0) {
@@ -189,16 +239,12 @@ class FovusJobClient {
         }
 
         // 3. Save to cache before returning
-        jobConfigCache.put(benchmarkingProfileName, [
+        jobConfigCache.put(cacheKey, [
                 output: result.output,
                 timestamp: currentTime
         ])
 
         return result.output
-    }
-
-    String getDefaultJobConfig() {
-        getDefaultJobConfig("Default")
     }
 }
 

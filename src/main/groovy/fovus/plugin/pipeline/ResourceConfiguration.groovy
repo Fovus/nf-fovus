@@ -1,5 +1,9 @@
 package fovus.plugin.pipeline
 
+import fovus.plugin.job.FovusJobConfig
+import fovus.plugin.job.JobConstraints
+import fovus.plugin.job.Objective
+import fovus.plugin.job.TaskConstraints
 import groovy.transform.Canonical
 import groovy.transform.EqualsAndHashCode
 import groovy.transform.MapConstructor
@@ -10,6 +14,7 @@ import java.util.regex.Pattern
 @MapConstructor
 @EqualsAndHashCode
 class ResourceConfiguration {
+    String processName
     String benchmarkingProfileName
     String timeToCostPriorityRatio
     Number minvCpu
@@ -54,6 +59,33 @@ class ResourceConfiguration {
             return value.every { isResolvedValue(it) }
         }
         return true
+    }
+
+    /**
+     * Takes every value that is still unset from the job config a job starts from. A setting which that config
+     * leaves out gets the default a job sends for it, so Fovus prepares the instance type the job will ask for.
+     */
+    void fillUnsetFrom(FovusJobConfig jobConfig) {
+        final jobConstraints = jobConfig.constraints?.jobConstraints ?: new JobConstraints()
+        final taskConstraints = jobConfig.constraints?.taskConstraints ?: new TaskConstraints()
+        final objective = jobConfig.objective ?: new Objective()
+
+        final Map<String, Object> values = [
+                storageConnectors        : jobConfig.storageConnectors ?: null,
+                timeToCostPriorityRatio  : objective.timeToCostPriorityRatio,
+                supportedCpuArchitectures: jobConstraints.supportedCpuArchitectures as String[],
+                allowedRegionList        : jobConstraints.allowedRegionList ?: null
+        ]
+        ['computingDevice', 'enableHyperthreading', 'allowPreemptible', 'isResumableWorkload', 'isHybridStrategyAllowed',
+         'isMultiRegionScalingAllowed', 'isMemoryAutoRetryEnabled'].each { values[it] = jobConstraints[it] }
+        ['minvCpu', 'maxvCpu', 'minvCpuMemGiB', 'minGpu', 'maxGpu', 'minGpuMemGiB', 'storageGiB',
+         'walltimeHours'].each { values[it] = taskConstraints[it] }
+
+        values.each { name, value ->
+            if (this[name] == null) {
+                this[name] = value
+            }
+        }
     }
 
     boolean hasOnlyResolvedValues() {

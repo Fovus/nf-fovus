@@ -19,6 +19,7 @@ package fovus.plugin.nio;
 
 import com.google.common.base.Preconditions;
 import fovus.plugin.s3.FovusS3Client;
+import fovus.plugin.util.FovusEnvironment;
 import nextflow.extension.FilesEx;
 import nextflow.file.FileHelper;
 import nextflow.file.FileSystemTransferAware;
@@ -63,8 +64,9 @@ import static java.lang.String.format;
  * Direct mode only: every area ({@code files}, {@code jobs}, {@code pipelines}) is read and written through one
  * {@link S3Storage} with the AWS S3 SDK, once the executor has attached an S3 client to this provider. The client's
  * guard decides what each area allows. Until then, an area root exists and reads as a folder without the client;
- * listing it, or anything else, needs it. {@code library} is never written, and is read in place through the Fovus
- * storage mount ({@link LibraryMount}) with or without the client.
+ * listing it, or anything else, needs it. {@code library} is never written. On the Fovus pipeline host it is read in
+ * place through the mount ({@link LibraryMount}). Anywhere else no Library file is read: its listing
+ * ({@link LibraryListing}) gives what exists, sizes and dates, and tasks read the files on the compute node.
  */
 public class FovusFileSystemProvider extends FileSystemProvider implements FileSystemTransferAware {
 
@@ -74,11 +76,23 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             "Fovus storage paths (fovus://) can only be used in direct mode (workDir = 'fovus:///fovus-storage/pipelines'), "
             + "after the Fovus executor has started. With a Fovus storage mount, use the mounted path instead.";
 
-    private static final String LIBRARY_READ_ONLY_MESSAGE = "Fovus storage library/ is read-only";
+    public static final String LIBRARY_READ_ONLY_MESSAGE = "The Fovus Library is read-only.";
+
+    public static final String LIBRARY_READ_OUTSIDE_FOVUS_MESSAGE =
+            "Fovus Library files can only be read inside Fovus. Tasks read them at /fovus-storage/library/.";
+
+    public static final String LIBRARY_NOT_ATTACHED_MESSAGE =
+            "Fovus Library files (fovus:///fovus-storage/library/...) can only be used in a run on the Fovus executor, after it has started.";
 
     final Map<String, FovusFileSystem> fileSystems = new HashMap<>();
 
     final LibraryMount libraryMount = new LibraryMount();
+
+    /** Whether Nextflow runs on the Fovus pipeline host, where the Library is mounted; a test sets it. */
+    boolean libraryMounted = FovusEnvironment.isHostedMode();
+
+    /** Outside Fovus: set when the run starts, in either storage mode. */
+    private volatile LibraryListing libraryListing;
 
     /** Direct mode only: set once storage credentials exist, and shared by every area. */
     private volatile S3Storage storage;
@@ -93,6 +107,20 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         this.storage = new S3Storage(client);
     }
 
+    /** List the Library through Fovus, since Nextflow runs outside Fovus. */
+    public void attachLibraryLister(LibraryLister lister) {
+        this.libraryListing = new LibraryListing(lister);
+    }
+
+    /** The provider Nextflow resolves {@code fovus://} paths with, which the plugin installs when it starts. */
+    public static FovusFileSystemProvider installed() {
+        final FileSystemProvider provider = FileHelper.getProviderFor("fovus");
+        if (!(provider instanceof FovusFileSystemProvider)) {
+            throw new IllegalStateException("The Fovus file system provider is not installed");
+        }
+        return (FovusFileSystemProvider) provider;
+    }
+
     /** Direct mode: whether an S3 client is already attached (by the trace observer, or the executor). */
     public boolean hasS3Client() {
         return storage != null;
@@ -102,6 +130,14 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         final S3Storage attached = storage;
         if (attached == null) {
             throw new IllegalStateException(NOT_ATTACHED_MESSAGE);
+        }
+        return attached;
+    }
+
+    private LibraryListing libraryListing() {
+        final LibraryListing attached = libraryListing;
+        if (attached == null) {
+            throw new IllegalStateException(LIBRARY_NOT_ATTACHED_MESSAGE);
         }
         return attached;
     }
@@ -153,7 +189,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     @Override
     public DirectoryStream<Path> newDirectoryStream(Path dir, DirectoryStream.Filter<? super Path> filter) throws IOException {
         if (isLibrary(dir)) {
-            return libraryMount.newDirectoryStream(fovus(dir), filter);
+            return libraryMounted
+                    ? libraryMount.newDirectoryStream(fovus(dir), filter)
+                    : libraryListing().newDirectoryStream(fovus(dir), filter);
         }
         return storage().newDirectoryStream(fovus(dir), filter);
     }
@@ -187,7 +225,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
     @Override
     public void upload(Path localFile, Path remoteDestination, CopyOption... options) throws IOException {
         refuseLibraryWrite(remoteDestination);
-        storage().upload(localOrMountedFile(localFile), fovus(remoteDestination), options);
+        final Path source = localOrMountedFile(localFile);
+        storage().upload(source, fovus(remoteDestination), options);
     }
 
     @Override
@@ -242,7 +281,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             throws IOException {
         refuseLibraryWrite(target);
         if (isLibrary(source)) {
-            storage().upload(mountedLibraryPath(source), fovus(target), options);
+            final Path mounted = mountedLibraryPath(source);
+            storage().upload(mounted, fovus(target), options);
             return;
         }
         storage().copy(fovus(source), fovus(target), options);
@@ -287,7 +327,8 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         if (!fovusPath.isAreaRoot()) {
             // On JDK 17-19 Files.exists calls here with no mode and reads any IOException as a missing file
             if (isLibrary(fovusPath) && modes.length == 0) {
-                requireLibraryMount();
+                if (!libraryExists(fovusPath)) throw new NoSuchFileException(fovusPath.toString());
+                return;
             }
             // throws NoSuchFileException when the path does not exist
             readAttributesOf(fovusPath);
@@ -326,6 +367,9 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             return new FovusFileAttributes(fovusPath.getFileType() + "/", null, 0, true, false);
         }
         if (isLibrary(fovusPath)) {
+            if (!libraryMounted) {
+                return libraryListing().readAttributes(fovusPath);
+            }
             final BasicFileAttributes mounted = Files.readAttributes(mountedLibraryPath(fovusPath), BasicFileAttributes.class);
             final String key = S3Storage.keyOf(fovusPath) + (mounted.isDirectory() ? "/" : "");
             final long size = mounted.isDirectory() ? 0 : mounted.size();
@@ -358,12 +402,7 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
             return true;
         }
         if (isLibrary(fovusPath)) {
-            requireLibraryMount();
-            try {
-                return Files.exists(libraryMount.localPathOf(fovusPath));
-            } catch (IOException e) {
-                return false;
-            }
+            return libraryExists(fovusPath);
         }
         // Before the S3 client is attached this throws, with the reason, rather than report a missing file
         try {
@@ -385,15 +424,26 @@ public class FovusFileSystemProvider extends FileSystemProvider implements FileS
         return isLibrary(path) ? mountedLibraryPath(path) : path;
     }
 
+    /** Every read of a Library file's content comes here, and is refused outside Fovus. */
     private Path mountedLibraryPath(Path path) throws IOException {
+        if (!libraryMounted) {
+            throw new IOException(LIBRARY_READ_OUTSIDE_FOVUS_MESSAGE);
+        }
         libraryMount.checkMounted();
         return libraryMount.localPathOf(fovus(path));
     }
 
-    // Without the mount, as without the S3 client: an existence check fails with the reason, not "missing file"
-    private void requireLibraryMount() {
+    // Without the mount or the listing, as without the S3 client: an existence check fails with the reason, not "missing file"
+    private boolean libraryExists(FovusPath path) {
         try {
-            libraryMount.checkMounted();
+            if (libraryMounted) {
+                libraryMount.checkMounted();
+                return Files.exists(libraryMount.localPathOf(path));
+            }
+            libraryListing().readAttributes(path);
+            return true;
+        } catch (NoSuchFileException e) {
+            return false;
         } catch (IOException e) {
             throw new IllegalStateException(e.getMessage(), e);
         }
