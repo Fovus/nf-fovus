@@ -44,6 +44,7 @@ class FovusPipelineCache {
         if (FovusEnvironment.isHostedMode() && pipelineIdFromEnv) {
             log.trace("[FOVUS] Using PIPELINE_ID from environment for REMOTE workflow host: ${pipelineIdFromEnv}")
             pipelineClient.setPipeline(pipelineName, pipelineIdFromEnv)
+            assertConfigNamesPipelineBenchmark(pipelineClient, fovusConfig, pipelineIdFromEnv)
             // Keep cache aligned so later lookups in the same workspace resolve to the same pipeline.
             updatePipelineCache(pipelineName, pipelineIdFromEnv)
             return pipelineIdFromEnv
@@ -68,6 +69,27 @@ class FovusPipelineCache {
         def newPipelineId = pipelineClient.createPipeline(fovusConfig, pipelineName, runCommand)
         updatePipelineCache(pipelineName, newPipelineId)
         return newPipelineId
+    }
+
+    /**
+     * A hosted run always uses the benchmark its pipeline was created with, so another one in the config would be
+     * ignored without the user knowing.
+     */
+    private static void assertConfigNamesPipelineBenchmark(FovusPipelineClient pipelineClient,
+                                                           FovusConfig fovusConfig,
+                                                           String pipelineId) {
+        final configured = fovusConfig.getBenchmark()
+        if (!configured) return
+
+        final reported = pipelineClient.getPipeline(fovusConfig, pipelineId)
+        final pipeline = hasBenchmark(reported) ? reported
+                : new FovusPipeline(reported.getName(), pipelineId, reported.getStatus(), DEFAULT_PIPELINE_BENCHMARK, null)
+        if (isSameBenchmark(configured, pipeline)) return
+
+        final expected = pipeline.describeBenchmark()
+        throw new RuntimeException("[FOVUS] Benchmark name mismatch: `fovus.benchmark` is ${configured}, but this " +
+                "pipeline runs from ${expected}. To use ${expected}, remove `fovus.benchmark` from the Nextflow " +
+                "config. To use ${configured}, create a new pipeline and select that benchmark.")
     }
 
     @PackageScope

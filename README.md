@@ -31,6 +31,11 @@ sends it when it creates the pipeline, not on Fovus-hosted runs. The plugin need
 2.0.78 or later, and it stops the run with the upgrade command `pip install --upgrade fovus` on an
 older one.
 
+A Fovus-hosted run uses the benchmark selected when the pipeline was created, or `default/nextflow` when
+none was, so leave `fovus.benchmark` out of its config. When it is set and names another benchmark, the
+run stops before its first job with a benchmark name mismatch. The names are compared as text, so an alias
+of the pipeline's benchmark counts as another name. `ext.benchmark` on a process still works.
+
 A rerun that reuses a pipeline already on Fovus, with a `benchmark` that differs from the pipeline's
 current benchmark, updates the pipeline's benchmark before its first job starts. Removing `benchmark`
 from the config puts a reused pipeline back on `default/nextflow`. The rerun keeps its work folder and

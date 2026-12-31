@@ -346,22 +346,81 @@ class FovusPipelineCacheTest extends Specification {
                 'To run anyway, set fovus.pipelineName to a new name, or remove fovus.benchmark.'
     }
 
-    def 'getOrCreatePipelineId should not update the benchmark of the pipeline a hosted run is given'() {
-        given:
-        def pipelineClient = Mock(FovusPipelineClient)
+    private void runOnFovusHost(String pipelineId) {
         GroovySpy(FovusEnvironment, global: true)
         FovusEnvironment.isHostedMode() >> true
-        FovusEnvironment.getPipelineId() >> 'p-hosted'
+        FovusEnvironment.getPipelineId() >> pipelineId
+    }
+
+    private static FovusPipeline hostedPipeline(String benchmarkName, String benchmarkReference) {
+        return new FovusPipeline('rnaseq run', 'p-hosted', FovusPipelineStatus.RUNNING, benchmarkName, benchmarkReference)
+    }
+
+    def 'getOrCreatePipelineId should use the pipeline a hosted run is given when fovus.benchmark is #configured and the pipeline has #reference'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: configured])
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
 
         when:
-        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline',
-                                                                  RUN_COMMAND)
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        pipelineClient.getPipeline(config, 'p-hosted') >> hostedPipeline(name, reference)
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        0 * pipelineClient.createPipeline(_, _, _)
+        pipelineId == 'p-hosted'
+
+        where:
+        configured                | name               | reference
+        'acme/rnaseq'             | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'Acme/RNAseq'             | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        '@workspace/acme/rnaseq'  | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'acme/rnaseq:fast'        | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'default/nextflow'        | 'default/nextflow' | '@fovus/default/nextflow:@fovus/default'
+        'default/nextflow'        | null               | null
+    }
+
+    def 'getOrCreatePipelineId should not read the pipeline of a hosted run whose config names no benchmark'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when:
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, TEST_CONFIG, 'test-pipeline', RUN_COMMAND)
 
         then:
         1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
         0 * pipelineClient.getPipeline(_, _)
-        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
         pipelineId == 'p-hosted'
+    }
+
+    def 'getOrCreatePipelineId should stop a hosted run when fovus.benchmark is #configured and the pipeline has #reference'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: configured])
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        pipelineClient.getPipeline(config, 'p-hosted') >> hostedPipeline(name, reference)
+        // Without it the client has no pipeline to report as FAILED when the run ends
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        def error = thrown(RuntimeException)
+        error.message == "[FOVUS] Benchmark name mismatch: `fovus.benchmark` is ${configured}, but this pipeline runs " +
+                "from ${expected}. To use ${expected}, remove `fovus.benchmark` from the Nextflow config. To use " +
+                "${configured}, create a new pipeline and select that benchmark."
+
+        where:
+        configured            | name               | reference                                   || expected
+        'acme/rnaseq'         | 'default/nextflow' | '@fovus/default/nextflow:@fovus/default'    || '@fovus/default/nextflow'
+        'default/nextflow'    | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default' || '@workspace/acme/rnaseq'
+        '@fovus/acme/rnaseq'  | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default' || '@workspace/acme/rnaseq'
+        'acme/rnaseq'         | null               | null                                        || 'default/nextflow'
     }
 
     def 'getOrCreatePipelineId should not update the benchmark of a newly created pipeline'() {

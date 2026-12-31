@@ -65,7 +65,10 @@ class FovusConfig implements ConfigScope {
     @Description("""
         (Optional) The pipeline benchmark reference (a name, an alias or `default/nextflow`) sent when the plugin
         creates the pipeline, and applied by updating the pipeline when a rerun reuses it with a different benchmark.
-        It is not sent on Fovus-hosted runs. Without it, each process needs its own `ext.benchmark`.
+        Without it, each process needs its own `ext.benchmark`.
+
+        Leave it out on Fovus-hosted runs, which use the benchmark selected when the pipeline was created. A
+        hosted run stops when this names another benchmark.
     """)
     final public String benchmark
 
