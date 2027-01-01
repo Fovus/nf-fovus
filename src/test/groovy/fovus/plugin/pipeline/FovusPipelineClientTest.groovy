@@ -20,6 +20,7 @@ class FovusPipelineClientTest extends Specification {
     private static class CapturingClient extends FovusPipelineClient {
         List<String> captured
         Map<String, String> capturedEnv
+        int exitCode = 0
         String output = """{
   "pipelineId": "p-123",
   "name": "test-pipeline",
@@ -30,7 +31,7 @@ class FovusPipelineClientTest extends Specification {
         protected CliExecutionResult runCli(List<String> command, Map<String, String> env) {
             captured = command
             capturedEnv = env
-            return new CliExecutionResult(exitCode: 0, output: output, error: '')
+            return new CliExecutionResult(exitCode: exitCode, output: output, error: '')
         }
     }
 
@@ -176,12 +177,13 @@ class FovusPipelineClientTest extends Specification {
         given:
         def client = new CapturingClient()
         client.output = '{"pipelineId":"p-1","name":"x","status":"COMPLETED",' +
-                '"benchmark":{"benchmarkName":"rnaseq","qualifiedReference":"@workspace/rnaseq:@workspace/default"}}'
+                '"benchmark":{"benchmarkId":"b-1","benchmarkName":"rnaseq","qualifiedReference":"@workspace/rnaseq:@workspace/default"}}'
 
         when:
         def pipeline = client.getPipeline(TEST_CONFIG, 'p-1')
 
         then:
+        pipeline.benchmarkId == 'b-1'
         pipeline.benchmarkName == 'rnaseq'
         pipeline.benchmarkReference == '@workspace/rnaseq:@workspace/default'
         pipeline.describeBenchmark() == '@workspace/rnaseq'
@@ -204,6 +206,34 @@ class FovusPipelineClientTest extends Specification {
         output << ['{"pipelineId":"p-1","name":"x","status":"COMPLETED"}',
                    '{"pipelineId":"p-1","name":"x","status":"COMPLETED","benchmark":null}',
                    '{"pipelineId":"p-1","name":"x","status":"COMPLETED","benchmark":"rnaseq"}']
+    }
+
+    def 'findBenchmarkId should ask Fovus for the benchmark a name stands for'() {
+        given:
+        def client = new CapturingClient()
+        client.output = '{"benchmarkId":"b-1","name":"acme/rnaseq","type":"pipeline"}'
+
+        expect:
+        client.findBenchmarkId(TEST_CONFIG, 'acme/old-rnaseq') == 'b-1'
+        client.captured == ['fovus', '--silence', 'benchmark', 'get', '--benchmark', 'acme/old-rnaseq', '--json']
+    }
+
+    def 'findBenchmarkId should find nothing when the CLI exits with #exitCode and prints #output'() {
+        given:
+        def client = new CapturingClient()
+        client.exitCode = exitCode
+        client.output = output
+
+        expect:
+        client.findBenchmarkId(TEST_CONFIG, 'no/such-name') == null
+
+        where:
+        exitCode | output
+        1        | ''
+        0        | ''
+        0        | 'not JSON'
+        0        | '[]'
+        0        | '{"name":"a job benchmark"}'
     }
 
     def 'describeBenchmark should name the benchmark of the reference without its preset, else the name'() {

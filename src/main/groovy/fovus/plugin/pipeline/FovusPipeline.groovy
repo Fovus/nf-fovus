@@ -6,6 +6,7 @@ class FovusPipeline {
     private FovusPipelineStatus status
     private String benchmarkName
     private String benchmarkReference
+    private String benchmarkId
 
     FovusPipeline(String name, String pipelineId) {
         this.name = name
@@ -22,6 +23,17 @@ class FovusPipeline {
         this(name, pipelineId, status)
         this.benchmarkName = benchmarkName
         this.benchmarkReference = benchmarkReference
+    }
+
+    FovusPipeline(String name, String pipelineId, FovusPipelineStatus status, String benchmarkName,
+                  String benchmarkReference, String benchmarkId) {
+        this(name, pipelineId, status, benchmarkName, benchmarkReference)
+        this.benchmarkId = benchmarkId
+    }
+
+    /** Stays the same when the benchmark is renamed; null when Fovus reports none. */
+    String getBenchmarkId() {
+        return benchmarkId
     }
 
     String getBenchmarkName() {
