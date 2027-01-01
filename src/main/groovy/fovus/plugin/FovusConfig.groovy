@@ -65,7 +65,10 @@ class FovusConfig implements ConfigScope {
     @Description("""
         (Optional) The pipeline benchmark reference (a name, an alias or `default/nextflow`) sent when the plugin
         creates the pipeline, and applied by updating the pipeline when a rerun reuses it with a different benchmark.
-        It is not sent on Fovus-hosted runs. Without it, each process needs its own `ext.benchmark`.
+        Without it, each process needs its own `ext.benchmark`.
+
+        A Fovus-hosted run uses the benchmark set when the pipeline was created instead, and logs a warning when
+        this names another one.
     """)
     final public String benchmark
 
@@ -73,7 +76,8 @@ class FovusConfig implements ConfigScope {
     @Description("""
         (Optional) The preset of `fovus.benchmark` to create the pipeline with, optionally with a scope marker, such
         as `@personal/fast`. Default: your own default preset of the benchmark, else `default`. The preset of an
-        existing pipeline cannot be changed. It is not sent on Fovus-hosted runs.
+        existing pipeline cannot be changed. A Fovus-hosted run uses the preset set when the pipeline was created
+        instead, and logs a warning when this names another one.
     """)
     final public String preset
 

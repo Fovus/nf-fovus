@@ -144,10 +144,32 @@ class FovusPipelineClient {
                 jsonData["pipelineId"] as String,
                 jsonData["status"] as FovusPipelineStatus,
                 benchmarkFields["benchmarkName"] as String,
-                benchmarkFields["qualifiedReference"] as String
+                benchmarkFields["qualifiedReference"] as String,
+                benchmarkFields["benchmarkId"] as String
         )
 
         return pipeline
+    }
+
+    /**
+     * The ID of the pipeline benchmark a reference stands for. Fovus also resolves the old name of a renamed benchmark.
+     *
+     * @return null when Fovus finds no such benchmark or cannot be asked
+     */
+    String findBenchmarkId(FovusConfig config, String reference) {
+        def command = [config.getCliPath(), '--silence', 'benchmark', 'get', '--benchmark', reference, '--json']
+        try {
+            final result = runCli(command, config.cliEnv())
+            if (result.exitCode != 0) {
+                log.debug "[FOVUS] Cannot find the benchmark ${reference}: ${config.redactSecret(result.error)}"
+                return null
+            }
+            final benchmark = new JsonSlurper().parseText(result.output)
+            return benchmark instanceof Map ? (benchmark as Map).get('benchmarkId') as String : null
+        } catch (Exception e) {
+            log.debug "[FOVUS] Cannot find the benchmark ${reference}: ${e.message}"
+            return null
+        }
     }
 
     void updatePipelineBenchmark(FovusConfig config, String pipelineId, String benchmark) {

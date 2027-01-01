@@ -18,11 +18,13 @@ class FovusPipelineCache {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper()
 
     private static final String DEFAULT_PIPELINE_BENCHMARK = 'default/nextflow'
+    private static final String DEFAULT_PRESET = 'default'
 
     // Fovus may report an applied benchmark under another spelling, such as an alias, so the
     // second lookup in a run cannot rely on `pipeline get` to see that the update already ran.
     private static final ConcurrentHashMap<String, String> APPLIED_BENCHMARK_BY_PIPELINE_ID = new ConcurrentHashMap<>()
     private static final Set<String> PRESET_CHECKED_PIPELINE_IDS = ConcurrentHashMap.newKeySet()
+    private static final Set<String> HOSTED_CHECKED_PIPELINE_IDS = ConcurrentHashMap.newKeySet()
 
     static String getOrCreatePipelineId(FovusPipelineClient pipelineClient,
                                         FovusConfig fovusConfig,
@@ -44,6 +46,7 @@ class FovusPipelineCache {
         if (FovusEnvironment.isHostedMode() && pipelineIdFromEnv) {
             log.trace("[FOVUS] Using PIPELINE_ID from environment for REMOTE workflow host: ${pipelineIdFromEnv}")
             pipelineClient.setPipeline(pipelineName, pipelineIdFromEnv)
+            warnIfHostedRunDiffersFromConfig(pipelineClient, fovusConfig, pipelineIdFromEnv)
             // Keep cache aligned so later lookups in the same workspace resolve to the same pipeline.
             updatePipelineCache(pipelineName, pipelineIdFromEnv)
             return pipelineIdFromEnv
@@ -70,6 +73,60 @@ class FovusPipelineCache {
         return newPipelineId
     }
 
+    /**
+     * A hosted run always uses the benchmark and preset its pipeline was created with. The config may name others, so
+     * that the same file also works on the user's own computer, but the user has to know that they are not used.
+     */
+    private static void warnIfHostedRunDiffersFromConfig(FovusPipelineClient pipelineClient,
+                                                         FovusConfig fovusConfig,
+                                                         String pipelineId) {
+        final configured = fovusConfig.getBenchmark()
+        if (!configured || !HOSTED_CHECKED_PIPELINE_IDS.add(pipelineId)) return
+
+        final FovusPipeline pipeline
+        try {
+            pipeline = readHostedPipeline(pipelineClient, fovusConfig, pipelineId)
+        } catch (Exception e) {
+            log.debug("[FOVUS] Cannot compare the benchmark of the config with pipeline ${pipelineId}: ${e.message}")
+            return
+        }
+
+        if (!isSameBenchmark(configured, pipeline) && !isOldNameOfBenchmark(pipelineClient, fovusConfig, configured, pipeline)) {
+            log.warn "[FOVUS] The workflow manager config names the benchmark ${configured}. This pipeline runs from " +
+                     "${nameToShow(pipeline.describeBenchmark(), configured)} instead, the benchmark set when the pipeline was created."
+            return
+        }
+
+        final preset = fovusConfig.getPreset()
+        final pipelinePreset = pipeline.getPreset()
+        if (!preset || !pipelinePreset || isSamePreset(preset, pipelinePreset)) return
+        log.warn "[FOVUS] The workflow manager config names the preset ${preset}. This pipeline runs with " +
+                 "${nameToShow(pipelinePreset, preset)} instead, the preset set when the pipeline was created."
+    }
+
+    private static FovusPipeline readHostedPipeline(FovusPipelineClient pipelineClient,
+                                                    FovusConfig fovusConfig,
+                                                    String pipelineId) {
+        final pipeline = pipelineClient.getPipeline(fovusConfig, pipelineId)
+        return hasBenchmark(pipeline) ? pipeline
+                : new FovusPipeline(pipeline.getName(), pipelineId, pipeline.getStatus(), DEFAULT_PIPELINE_BENCHMARK,
+                                    "${DEFAULT_PIPELINE_BENCHMARK}:${DEFAULT_PRESET}")
+    }
+
+    private static boolean isOldNameOfBenchmark(FovusPipelineClient pipelineClient,
+                                                FovusConfig fovusConfig,
+                                                String configured,
+                                                FovusPipeline pipeline) {
+        final benchmarkId = pipeline.getBenchmarkId()
+        return benchmarkId && pipelineClient.findBenchmarkId(fovusConfig, configured) == benchmarkId
+    }
+
+    /** The name without its scope marker, unless the marker is all that tells it from the configured name. */
+    private static String nameToShow(String reference, String configured) {
+        return scopeAndName(reference).name == scopeAndName(configured).name ? reference
+                : reference.replaceFirst('^@[^/]+/', '')
+    }
+
     @PackageScope
     static String benchmarkToApply(FovusPipeline pipeline, String configured) {
         final pipelineHasBenchmark = hasBenchmark(pipeline)
@@ -93,6 +150,12 @@ class FovusPipelineCache {
         final reported = scopeAndName(pipeline.benchmarkReference)
         final namesMatch = wanted.name == toComparable(pipeline.benchmarkName) || wanted.name == reported?.name
         return namesMatch && (!wanted.scope || !reported?.scope || wanted.scope == reported.scope)
+    }
+
+    private static boolean isSamePreset(String configured, String current) {
+        final wanted = scopeAndName(configured)
+        final reported = scopeAndName(current)
+        return wanted.name == reported?.name && (!wanted.scope || !reported.scope || wanted.scope == reported.scope)
     }
 
     // `[@fovus/|@workspace/]<benchmark>[:<preset>]`, lowercased
@@ -127,9 +190,7 @@ class FovusPipelineCache {
             return
         }
         final current = (isBenchmarkUpdated ? pipelineClient.getPipeline(fovusConfig, pipelineId) : pipeline).getPreset()
-        final wanted = scopeAndName(configured)
-        final reported = scopeAndName(current)
-        if (wanted.name == reported?.name && (!wanted.scope || !reported.scope || wanted.scope == reported.scope)) {
+        if (isSamePreset(configured, current)) {
             return
         }
         log.warn "[FOVUS] Pipeline ${pipeline.getName()} keeps the preset ${current ?: 'none'}: Fovus cannot change the preset " +
@@ -169,6 +230,7 @@ class FovusPipelineCache {
     static void resetForTest() {
         APPLIED_BENCHMARK_BY_PIPELINE_ID.clear()
         PRESET_CHECKED_PIPELINE_IDS.clear()
+        HOSTED_CHECKED_PIPELINE_IDS.clear()
     }
 
     static void updatePipelineCache(String pipelineName, String pipelineId) {

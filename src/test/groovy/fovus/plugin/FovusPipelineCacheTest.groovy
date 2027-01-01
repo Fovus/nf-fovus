@@ -346,22 +346,153 @@ class FovusPipelineCacheTest extends Specification {
                 'To run anyway, set fovus.pipelineName to a new name, or remove fovus.benchmark.'
     }
 
-    def 'getOrCreatePipelineId should not update the benchmark of the pipeline a hosted run is given'() {
-        given:
-        def pipelineClient = Mock(FovusPipelineClient)
+    private void runOnFovusHost(String pipelineId) {
         GroovySpy(FovusEnvironment, global: true)
         FovusEnvironment.isHostedMode() >> true
-        FovusEnvironment.getPipelineId() >> 'p-hosted'
+        FovusEnvironment.getPipelineId() >> pipelineId
+    }
+
+    private static FovusPipeline hostedPipeline(String benchmarkName, String benchmarkReference, String benchmarkId = null) {
+        return new FovusPipeline('rnaseq run', 'p-hosted', FovusPipelineStatus.RUNNING, benchmarkName,
+                                 benchmarkReference, benchmarkId)
+    }
+
+    private List<String> warnings() {
+        return log.list.findAll { it.level == Level.WARN }*.formattedMessage
+    }
+
+    def 'getOrCreatePipelineId should not warn on a hosted run when fovus.benchmark is #configured and the pipeline has #reference'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: configured])
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
 
         when:
-        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline',
-                                                                  RUN_COMMAND)
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        pipelineClient.getPipeline(config, 'p-hosted') >> hostedPipeline(name, reference, 'b-1')
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
+        0 * pipelineClient.findBenchmarkId(_, _)
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        0 * pipelineClient.createPipeline(_, _, _)
+        pipelineId == 'p-hosted'
+        warnings().isEmpty()
+
+        where:
+        configured                        | name               | reference
+        'acme/rnaseq'                     | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'Acme/RNAseq'                     | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        '@workspace/acme/rnaseq'          | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'acme/rnaseq:default'             | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'acme/rnaseq:@workspace/default'  | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default'
+        'acme/rnaseq:fast'                | 'acme/rnaseq'      | '@workspace/acme/rnaseq'
+        'default/nextflow'                | 'default/nextflow' | '@fovus/default/nextflow:@fovus/default'
+        'default/nextflow'                | null               | null
+    }
+
+    def 'getOrCreatePipelineId should not read the pipeline of a hosted run whose config names no benchmark'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when:
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, TEST_CONFIG, 'test-pipeline', RUN_COMMAND)
 
         then:
         1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
         0 * pipelineClient.getPipeline(_, _)
-        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
         pipelineId == 'p-hosted'
+        warnings().isEmpty()
+    }
+
+    def 'getOrCreatePipelineId should warn once, and go on, when a hosted run has fovus.benchmark #configured and the pipeline has #reference'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: configured])
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when: 'the observer and the executor both look the pipeline up'
+        def pipelineIds = (1..2).collect {
+            FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+        }
+
+        then:
+        1 * pipelineClient.getPipeline(config, 'p-hosted') >> hostedPipeline(name, reference, 'b-1')
+        pipelineClient.findBenchmarkId(config, _) >> foundId
+        2 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
+        0 * pipelineClient.updatePipelineBenchmark(_, _, _)
+        0 * pipelineClient.createPipeline(_, _, _)
+        pipelineIds == ['p-hosted', 'p-hosted']
+        warnings() == ["[FOVUS] The workflow manager config names the benchmark ${shown}. This pipeline runs from " +
+                "${expected} instead, the benchmark set when the pipeline was created."]
+
+        where:
+        configured           | name               | reference                                   | foundId || shown                | expected
+        'acme/rnaseq'        | 'default/nextflow' | '@fovus/default/nextflow:@fovus/default'    | 'b-2'   || 'acme/rnaseq'        | 'default/nextflow'
+        'no/such-name'       | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default' | null    || 'no/such-name'       | 'acme/rnaseq'
+        'default/nextflow'   | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default' | 'b-2'   || 'default/nextflow'   | 'acme/rnaseq'
+        '@fovus/acme/rnaseq' | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default' | 'b-2'   || '@fovus/acme/rnaseq' | '@workspace/acme/rnaseq'
+        'acme/rnaseq'        | null               | null                                        | 'b-2'   || 'acme/rnaseq'        | 'default/nextflow'
+        'acme/other:fast'    | 'acme/rnaseq'      | '@workspace/acme/rnaseq:@workspace/default' | 'b-2'   || 'acme/other'         | 'acme/rnaseq'
+    }
+
+    def 'getOrCreatePipelineId should treat an old name of the benchmark of a hosted run as the same benchmark'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: configured])
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when:
+        FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(config, 'p-hosted') >>
+                hostedPipeline('acme/rnaseq', '@fovus/acme/rnaseq:@fovus/default', 'b-1')
+        1 * pipelineClient.findBenchmarkId(config, 'acme/old-rnaseq') >> 'b-1'
+        warnings() == expected
+
+        where:
+        configured             || expected
+        'acme/old-rnaseq'      || []
+        'acme/old-rnaseq:fast' || ['[FOVUS] The workflow manager config names the preset fast. This pipeline runs with ' +
+                                   'default instead, the preset set when the pipeline was created.']
+    }
+
+    def 'getOrCreatePipelineId should warn once, and go on, when a hosted run has the preset #preset and the pipeline has #reference'() {
+        given:
+        def config = new FovusConfig([pipelineName: 'test-pipeline', benchmark: 'default/nextflow', preset: preset])
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when:
+        2.times { FovusPipelineCache.getOrCreatePipelineId(pipelineClient, config, 'test-pipeline', RUN_COMMAND) }
+
+        then:
+        1 * pipelineClient.getPipeline(config, 'p-hosted') >> hostedPipeline(name, reference, 'b-1')
+        warnings() == ["[FOVUS] The workflow manager config names the preset ${preset}. This pipeline runs with " +
+                "${expected} instead, the preset set when the pipeline was created."]
+
+        where:
+        preset            | name               | reference                                  || expected
+        'fast'            | 'default/nextflow' | '@fovus/default/nextflow:@fovus/default'   || 'default'
+        '@workspace/fast' | 'default/nextflow' | '@fovus/default/nextflow:@personal/fast'   || '@personal/fast'
+        'fast'            | null               | null                                       || 'default'
+    }
+
+    def 'getOrCreatePipelineId should go on without a message when Fovus cannot read the pipeline of a hosted run'() {
+        given:
+        def pipelineClient = Mock(FovusPipelineClient)
+        runOnFovusHost('p-hosted')
+
+        when:
+        def pipelineId = FovusPipelineCache.getOrCreatePipelineId(pipelineClient, STAR_CONFIG, 'test-pipeline', RUN_COMMAND)
+
+        then:
+        1 * pipelineClient.getPipeline(STAR_CONFIG, 'p-hosted') >> { throw new RuntimeException('no access') }
+        1 * pipelineClient.setPipeline('test-pipeline', 'p-hosted')
+        pipelineId == 'p-hosted'
+        warnings().isEmpty()
     }
 
     def 'getOrCreatePipelineId should not update the benchmark of a newly created pipeline'() {
